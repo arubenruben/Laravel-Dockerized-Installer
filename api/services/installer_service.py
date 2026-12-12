@@ -27,9 +27,14 @@ TEMPLATES: list[tuple[str, str]] = [
     ("README.docker.md.j2", "README.md"),
 ]
 
+# A template entry for the server-generated Inertia projects: (template file,
+# destination path), plus an optional dict of extra context for rendering that
+# one file (see ``INERTIA_SERVER_TEMPLATES_V2``).
+TemplateSpec = tuple[str, str] | tuple[str, str, dict]
+
 # Templates injected into the server-generated Inertia project (v1: dev-only,
 # php-cli + php artisan serve).
-INERTIA_SERVER_TEMPLATES: list[tuple[str, str]] = [
+INERTIA_SERVER_TEMPLATES: list[TemplateSpec] = [
     ("Dockerfile-inertia.j2", "Dockerfile"),
     ("docker-compose-inertia.yml.j2", "docker-compose.yml"),
     ("entrypoint.sh.j2", "entrypoint.sh"),
@@ -38,18 +43,37 @@ INERTIA_SERVER_TEMPLATES: list[tuple[str, str]] = [
 
 # Templates injected into the server-generated Inertia project (v2: adds
 # staging/production stacks running php-fpm + nginx, with dev vs. stage/prod
-# entrypoints split out).
-INERTIA_SERVER_TEMPLATES_V2: list[tuple[str, str]] = [
+# entrypoints split out). Both stacks render the same deploy template; the
+# extra context sets what differs: ``deploy_env`` is the value of ``APP_ENV``,
+# ``env_suffix`` names the Compose project, containers and file.
+INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
     ("Dockerfile-inertia-v2.j2", "Dockerfile"),
     ("docker-compose-inertia-v2.yml.j2", "docker-compose.yml"),
-    ("docker-compose-inertia-stage.yml.j2", "docker-compose.stage.yml"),
-    ("docker-compose-inertia-prod.yml.j2", "docker-compose.prod.yml"),
+    (
+        "docker-compose-inertia-deploy.yml.j2",
+        "docker-compose.stage.yml",
+        {"deploy_env": "staging", "env_suffix": "stage"},
+    ),
+    (
+        "docker-compose-inertia-deploy.yml.j2",
+        "docker-compose.prod.yml",
+        {"deploy_env": "production", "env_suffix": "prod"},
+    ),
     ("nginx.conf.j2", "docker/nginx.conf"),
+    ("php.ini.j2", "docker/php/app.ini"),
     ("dev.entrypoint.sh.j2", "docker/dev.entrypoint.sh"),
     ("prod.entrypoint.sh.j2", "docker/prod.entrypoint.sh"),
     ("dockerignore.j2", ".dockerignore"),
     ("README.inertia-v2.md.j2", "README.md"),
 ]
+
+# The image build-and-push pipeline for each ``ci_provider`` other than ``none``:
+# (template file, destination path). The selected one is rendered alongside the
+# project's templates; ``none`` adds no file.
+CI_TEMPLATES: dict[str, tuple[str, str]] = {
+    "github": ("github-docker-publish.yml.j2", ".github/workflows/docker-publish.yml"),
+    "gitlab": ("gitlab-ci.yml.j2", ".gitlab-ci.yml"),
+}
 
 # Composer package for each Inertia starter kit.
 _STARTER_KIT_PACKAGES: dict[str, str] = {
@@ -92,6 +116,55 @@ def slugify_app_name(app_name: str) -> str:
     """
     slug = re.sub(r"[^a-z0-9-]+", "-", app_name.lower()).strip("-")
     return slug or "app"
+
+
+_LINE_BREAK_RE = re.compile(r"[\r\n\x85\u2028\u2029]")
+
+
+def compose_default(value: str) -> str:
+    """
+    Make ``value`` safe as the default of a Compose ``${VAR:-default}``.
+
+    ``$`` would start an interpolation, so it is doubled; ``}`` would end the
+    default early and Compose has no escape for it, so it is dropped; a line
+    break makes Compose reject the interpolation, so it becomes a space.
+    """
+    return _LINE_BREAK_RE.sub(" ", value).replace("$", "$$").replace("}", "")
+
+
+# Characters YAML does not allow raw in a double-quoted scalar and ``json.dumps``
+# leaves alone: DEL, the C1 controls (U+0085 is a YAML line break), the Unicode
+# line/paragraph separators and the BOM.
+_YAML_UNPRINTABLE_RE = re.compile(r"[\x7f-\x9f\u2028\u2029\ufeff]")
+
+
+def yaml_quote(value: str) -> str:
+    """Render ``value`` as a YAML double-quoted scalar (a JSON string is one)."""
+    return _YAML_UNPRINTABLE_RE.sub(
+        lambda match: f"\\u{ord(match.group()):04x}",
+        json.dumps(value, ensure_ascii=False),
+    )
+
+
+_DOTENV_SPECIAL_RE = re.compile(r'[\\"$]')
+
+
+def dotenv_quote(value: str) -> str:
+    """
+    Render ``value`` as a double-quoted ``.env`` value.
+
+    A value with a space is a parse error unquoted. Inside double quotes phpdotenv
+    (and Compose) read ``\\``, ``\\"`` and ``\\$`` as escapes and expand ``${VAR}``,
+    so those three are escaped. A line break becomes a space: ``_merge_env`` works
+    line by line, and an app name has no use for one.
+    """
+    value = _LINE_BREAK_RE.sub(" ", value)
+    return '"' + _DOTENV_SPECIAL_RE.sub(lambda match: "\\" + match.group(), value) + '"'
+
+
+_jinja_env.filters.update(
+    compose_default=compose_default, dotenv_quote=dotenv_quote, yaml_quote=yaml_quote
+)
 
 
 def _starter_kit_ref(starter_kit: str, auth_provider: str, teams: bool) -> str:
@@ -235,6 +308,65 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
     app_php.write_text(patched)
 
 
+_PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
+    r"^[ \t]*AddLinkHeadersForPreloadedAssets::class,[ \t]*\n", re.MULTILINE
+)
+
+_PRELOAD_LINK_HEADERS_IMPORT_RE = re.compile(
+    r"^use Illuminate\\Http\\Middleware\\AddLinkHeadersForPreloadedAssets;\n",
+    re.MULTILINE,
+)
+
+_WEB_MIDDLEWARE_APPEND_RE = re.compile(
+    r"^([ \t]*)\$middleware->web\(append: \[", re.MULTILINE
+)
+
+_PRELOAD_LINK_HEADERS_COMMENT = (
+    "// Deliberately not registering AddLinkHeadersForPreloadedAssets: it",
+    '// duplicates the <link rel="preload"> tags @vite()/@fonts already emit',
+    "// in the document <head>, and its only extra effect, enabling HTTP/2",
+    "// Server Push, is a feature no major browser still honors. With enough",
+    "// fonts/chunks, the resulting Link header can exceed reverse-proxy",
+    "// header-buffer limits and cause 502s.",
+)
+
+
+def _remove_preload_link_headers(project_dir: Path) -> None:
+    """
+    Drop ``AddLinkHeadersForPreloadedAssets`` from ``bootstrap/app.php``.
+
+    The starter kits append this middleware to the ``web`` group. It copies
+    every asset Vite preloads (fonts, JS chunks, CSS) into a ``Link``
+    response header, which grows with every font weight and chunk until it
+    exceeds the reverse proxy's header-buffer limit and the request fails
+    with a 502. It only duplicates the ``<link rel="preload">`` tags that
+    ``@vite()`` already emits in the document ``<head>``; its one extra
+    effect, HTTP/2 Server Push, is no longer honored by any major browser.
+    Goes with ``_configure_trusted_proxies``, since both exist because the
+    app always sits behind a reverse proxy.
+
+    Does nothing if the middleware isn't registered, so it is idempotent
+    and safe if a starter kit stops shipping it.
+    """
+    app_php = project_dir / "bootstrap" / "app.php"
+    if not app_php.is_file():
+        return
+    original = app_php.read_text()
+    patched, count = _PRELOAD_LINK_HEADERS_ENTRY_RE.subn("", original)
+    if not count:
+        return
+    patched = _PRELOAD_LINK_HEADERS_IMPORT_RE.sub("", patched)
+    patched = _WEB_MIDDLEWARE_APPEND_RE.sub(
+        lambda match: "".join(
+            f"{match.group(1)}{line}\n" for line in _PRELOAD_LINK_HEADERS_COMMENT
+        )
+        + match.group(0),
+        patched,
+        count=1,
+    )
+    app_php.write_text(patched)
+
+
 _BOOT_METHOD_RE = re.compile(r"(public function boot\(\): void\s*\{\n)")
 
 _FORCE_SCHEME_SNIPPET = """        // The app container sits behind a reverse proxy that terminates TLS
@@ -276,6 +408,137 @@ def _configure_force_https_scheme(project_dir: Path) -> None:
         if not import_count:
             return
     provider_php.write_text(patched)
+
+
+# Matches the entry whether ``telescope:install`` wrote it fully qualified
+# (``App\Providers\TelescopeServiceProvider::class,``) or a starter kit
+# imports the class and lists it bare.
+_TELESCOPE_PROVIDER_ENTRY_RE = re.compile(
+    r"^[ \t]*(?:\\?App\\Providers\\)?TelescopeServiceProvider::class,?[ \t]*\n",
+    re.MULTILINE,
+)
+
+_TELESCOPE_PROVIDER_IMPORT_RE = re.compile(
+    r"^use App\\Providers\\TelescopeServiceProvider;\n", re.MULTILINE
+)
+
+_REGISTER_METHOD_RE = re.compile(
+    r"(public function register\(\)(?:: void)?\s*\{\n)([ \t]*//[ \t]*\n)?"
+)
+
+_TELESCOPE_REGISTER_SNIPPET = """        // Telescope is a require-dev package (never installed in the
+        // `composer install --no-dev` production/CI image), so it's only
+        // safe to register when its base class actually exists.
+        if (class_exists(TelescopeApplicationServiceProvider::class)) {
+            $this->app->register(TelescopeServiceProvider::class);
+        }
+"""
+
+_TELESCOPE_BASE_CLASS_IMPORT = "use Laravel\\Telescope\\TelescopeApplicationServiceProvider;\n"
+
+
+def _configure_telescope_dev_only(project_dir: Path) -> None:
+    """
+    Register ``App\\Providers\\TelescopeServiceProvider`` only when Telescope is installed.
+
+    ``telescope:install`` lists that provider in ``bootstrap/providers.php``,
+    and it extends ``Laravel\\Telescope\\TelescopeApplicationServiceProvider``.
+    Telescope is a ``require-dev`` package and the generated image runs
+    ``composer install --no-dev``, so in staging and production that base class
+    is missing and every request would fatal. Move the registration into
+    ``AppServiceProvider::register()`` behind a ``class_exists`` check instead.
+
+    Unlike the other patches, this one raises when it cannot apply: leaving
+    the provider registered unconditionally would ship a project that works
+    in dev and fatals the moment the production stack boots.
+    """
+    providers_php = project_dir / "bootstrap" / "providers.php"
+    provider_php = project_dir / "app" / "Providers" / "AppServiceProvider.php"
+
+    if providers_php.is_file():
+        providers = providers_php.read_text()
+        providers = _TELESCOPE_PROVIDER_ENTRY_RE.sub("", providers)
+        providers = _TELESCOPE_PROVIDER_IMPORT_RE.sub("", providers)
+        if "TelescopeServiceProvider" in providers:
+            raise RuntimeError(
+                "bootstrap/providers.php still references TelescopeServiceProvider "
+                "after removing its entry; it would fatal under `composer install --no-dev`."
+            )
+        providers_php.write_text(providers)
+
+    if not provider_php.is_file():
+        raise RuntimeError("app/Providers/AppServiceProvider.php not found; cannot register Telescope.")
+    original = provider_php.read_text()
+    if "TelescopeApplicationServiceProvider" in original:
+        return
+    patched, count = _REGISTER_METHOD_RE.subn(
+        lambda match: match.group(1) + _TELESCOPE_REGISTER_SNIPPET, original, count=1
+    )
+    if not count:
+        raise RuntimeError(
+            "Could not find `public function register()` in AppServiceProvider.php "
+            "to register Telescope in."
+        )
+    patched, import_count = _LAST_USE_STATEMENT_RE.subn(
+        lambda match: match.group(1) + _TELESCOPE_BASE_CLASS_IMPORT, patched, count=1
+    )
+    if not import_count:
+        raise RuntimeError("Could not find a `use` statement in AppServiceProvider.php to extend.")
+    provider_php.write_text(patched)
+
+
+# A ``KEY=value`` line of a ``.env`` file, active or commented out (``# KEY=value``).
+_ENV_LINE_RE = re.compile(r"^\s*(?P<comment>#\s*)?(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_.]*)=")
+
+
+def _split_lines(text: str) -> list[str]:
+    """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
+    lines = re.split(r"\r?\n", text)
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _merge_env(base: str, overrides: str) -> str:
+    """
+    Apply the ``KEY=value`` lines of ``overrides`` to the ``.env`` file ``base``.
+
+    A key replaces the first line of ``base`` that sets it, even a commented-out one
+    (``# DB_HOST=127.0.0.1``), and later lines for that key are dropped. A key ``base``
+    lacks is appended at the end. Every other line and comment is kept as is.
+    """
+    wanted: dict[str, str] = {}
+    for line in _split_lines(overrides):
+        match = _ENV_LINE_RE.match(line)
+        if match and not match["comment"]:
+            wanted[match["key"]] = line.strip()
+
+    merged: list[str] = []
+    placed: set[str] = set()
+    for line in _split_lines(base):
+        match = _ENV_LINE_RE.match(line)
+        key = match["key"] if match else None
+        if key not in wanted:
+            merged.append(line)
+        elif key not in placed:
+            merged.append(wanted[key])
+            placed.add(key)
+    merged.extend(line for key, line in wanted.items() if key not in placed)
+    return "".join(f"{line}\n" for line in merged)
+
+
+def _gitignore_env_docker(project_dir: Path) -> None:
+    """
+    Add ``.env.docker`` to the project's ``.gitignore``, unless it is listed already.
+
+    It holds the generated ``APP_KEY``, which the starter kits' ``.gitignore`` does not cover.
+    """
+    gitignore = project_dir / ".gitignore"
+    current = gitignore.read_text() if gitignore.exists() else ""
+    if any(line.strip() in (".env.docker", "/.env.docker") for line in current.splitlines()):
+        return
+    separator = "" if not current or current.endswith("\n") else "\n"
+    gitignore.write_text(f"{current}{separator}.env.docker\n")
 
 
 def _build_env() -> dict[str, str]:
@@ -326,7 +589,11 @@ def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
       - README.md
     """
     app_key = generate_app_key()
-    ctx = {**context, "app_key": app_key}
+    ctx = {
+        **context,
+        "app_key": app_key,
+        "app_slug": slugify_app_name(context["app_name"]),
+    }
 
     output_buffer = io.BytesIO()
 
@@ -350,7 +617,7 @@ def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
 
 
 async def build_inertia_project_zip(
-    context: dict, templates: list[tuple[str, str]] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
 ) -> io.BytesIO:
     """
     Scaffolds a complete Laravel + Inertia.js project on the server and returns
@@ -365,7 +632,7 @@ async def build_inertia_project_zip(
 
 
 def _build_inertia_project_zip_sync(
-    context: dict, templates: list[tuple[str, str]] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
 ) -> io.BytesIO:
     """
     Server-side project generation flow:
@@ -376,14 +643,26 @@ def _build_inertia_project_zip_sync(
        ``key:generate``.
     3. If ``testing_framework == "pest"``, swap PHPUnit for Pest
        (``composer remove phpunit/phpunit``, ``composer require pestphp/pest``,
-       ``php artisan pest:install``).
+       ``./vendor/bin/pest --init``). Every Composer call before step 5 runs
+       with ``--no-scripts`` — see the note in step 3.
+       If ``queue == "redis"``, ``composer require predis/predis`` (same rule),
+       then ``package:discover``.
+       If ``telescope`` is set, ``composer require laravel/telescope --dev``
+       (same rule), ``package:discover``, ``telescope:install``, then
+       ``_configure_telescope_dev_only`` so the ``--no-dev`` image still boots.
+       If ``horizon`` is set, ``composer require laravel/horizon`` (same rule),
+       ``package:discover`` and ``horizon:install``.
     4. ``npm install`` — required before ``install:features`` because chisel's
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
        sculpts the project according to the requested auth features (default: none).
-    6. Read the generated APP_KEY; render and write Docker scaffold files.
-    7. Overwrite ``.env`` with the Docker-ready environment (DB → Docker service
-       hostnames, Redis, etc.).
+       For Pest, the remaining PHPUnit tests are then converted with
+       ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
+    6. Read the generated APP_KEY; render and write Docker scaffold files, plus
+       the ``ci_provider`` pipeline (``CI_TEMPLATES``) when one is selected.
+    7. Merge the Docker settings (DB → Docker service hostnames, Redis, etc.) into
+       the starter kit's ``.env``, write the result as ``.env`` and ``.env.docker``,
+       and git-ignore ``.env.docker`` (it holds the ``APP_KEY``).
     8. Zip everything except ``vendor/``, ``node_modules/``, ``.git/``,
        and ``public/build/`` (Vite handles assets at runtime).
     """
@@ -437,22 +716,118 @@ def _build_inertia_project_zip_sync(
         )
 
         # ── 3. Swap the test runner to Pest, if requested ─────────────────────
+        # Every ``composer remove`` / ``composer require`` that runs before
+        # step 5 MUST pass ``--no-scripts``. The starter kits ship
+        # ``post-update-cmd: ["@php artisan install:features", ...]`` until
+        # chisel has run, and both commands fire ``post-update-cmd``. Letting it
+        # run would execute ``install:features`` with no answers, and chisel
+        # deletes itself afterwards, so the real step 5 would fail with
+        # "Command install:features is not defined". Any future option that
+        # adds a package before step 5 should follow the same pattern: pass
+        # ``--no-scripts`` and rely on the ``package:discover`` below.
         if context.get("testing_framework") == "pest":
+            # Same flow as ``laravel new --pest`` (laravel/installer NewCommand).
             _run(
-                ["composer", "remove", "phpunit/phpunit", "--dev", "--no-interaction"],
+                ["composer", "remove", "phpunit/phpunit", "--dev", "--no-interaction", "--no-scripts"],
                 cwd=project_dir,
                 env=env,
                 timeout=120,
-                check=False,
             )
             _run(
-                ["composer", "require", "pestphp/pest", "--dev", "--no-interaction", "-W"],
+                [
+                    "composer", "require", "pestphp/pest", "pestphp/pest-plugin-laravel",
+                    "--dev", "--no-interaction", "-W", "--no-scripts",
+                ],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            # Pest 2+ has no ``pest:install`` artisan command (that was Pest 1's
+            # Laravel plugin); ``--init`` scaffolds tests/Pest.php instead.
+            pest_env = {**env, "PEST_NO_SUPPORT": "true"}
+            _run(
+                ["php", "./vendor/bin/pest", "--init"],
+                cwd=project_dir,
+                env=pest_env,
+                timeout=60,
+            )
+
+            # ``--no-scripts`` skipped the hooks' package discovery; this is the
+            # part of them the installer still needs.
+            _run(
+                ["php", "artisan", "package:discover", "--ansi"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+
+        # ── 3b. Redis queue client ────────────────────────────────────────────
+        # predis is pure PHP, so the image needs no ``phpredis`` extension. Same
+        # ``--no-scripts`` rule as step 3.
+        if context.get("queue") == "redis":
+            _run(
+                ["composer", "require", "predis/predis", "--no-interaction", "--no-scripts"],
                 cwd=project_dir,
                 env=env,
                 timeout=180,
             )
             _run(
-                ["php", "artisan", "pest:install", "--no-interaction"],
+                ["php", "artisan", "package:discover", "--ansi"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+
+        # ── 3c. Telescope (dev only) ──────────────────────────────────────────
+        # ``--dev`` keeps it out of the ``composer install --no-dev`` image, and
+        # ``_configure_telescope_dev_only`` makes sure nothing in the app needs
+        # it there. Same ``--no-scripts`` rule as step 3.
+        if context.get("telescope"):
+            _run(
+                ["composer", "require", "laravel/telescope", "--dev", "--no-interaction", "--no-scripts"],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            _run(
+                ["php", "artisan", "package:discover", "--ansi"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+            _run(
+                ["php", "artisan", "telescope:install", "--no-interaction"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+            _configure_telescope_dev_only(project_dir)
+
+        # ── 3d. Laravel Horizon ───────────────────────────────────────────────
+        # Same ``--no-scripts`` rule as step 3. The image has ``pcntl`` and
+        # ``posix``, which Horizon requires, but this host may not; Composer
+        # would refuse the install here, so those platform checks are skipped.
+        # ``horizon:install`` publishes ``config/horizon.php`` and
+        # ``HorizonServiceProvider`` and registers the provider in
+        # ``bootstrap/providers.php``; it needs the package discovered first.
+        if context.get("horizon"):
+            _run(
+                [
+                    "composer", "require", "laravel/horizon", "--no-interaction", "--no-scripts",
+                    "--ignore-platform-req=ext-pcntl", "--ignore-platform-req=ext-posix",
+                ],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            _run(
+                ["php", "artisan", "package:discover", "--ansi"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+            _run(
+                ["php", "artisan", "horizon:install", "--no-interaction"],
                 cwd=project_dir,
                 env=env,
                 timeout=60,
@@ -465,6 +840,7 @@ def _build_inertia_project_zip_sync(
         _strip_remote_font_imports(project_dir)
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
+        _remove_preload_link_headers(project_dir)
         _configure_force_https_scheme(project_dir)
         _run(["npm", "install"], cwd=project_dir, env=env, timeout=300)
 
@@ -481,28 +857,62 @@ def _build_inertia_project_zip_sync(
             timeout=300,
         )
 
+        # ── 5b. Convert the kit's PHPUnit tests to Pest syntax ────────────────
+        # Deliberately after chisel, as in ``laravel new --pest``: chisel prunes
+        # the tests of unselected features by their PHPUnit method form, so it
+        # cannot see them once they are Pest closures (a ``2fa`` project without
+        # ``password-confirmation`` would keep a test that can only fail). Still
+        # ``--no-scripts``, consistent with the rule in step 3.
+        if context.get("testing_framework") == "pest":
+            pest_env = {**env, "PEST_NO_SUPPORT": "true"}
+            _run(
+                ["composer", "require", "pestphp/pest-plugin-drift", "--dev", "--no-interaction", "--no-scripts"],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            _run(
+                ["php", "./vendor/bin/pest", "--drift"],
+                cwd=project_dir,
+                env=pest_env,
+                timeout=120,
+            )
+            # One-shot conversion plugin: drop it again.
+            _run(
+                ["composer", "remove", "pestphp/pest-plugin-drift", "--dev", "--no-interaction", "--no-scripts"],
+                cwd=project_dir,
+                env=env,
+                timeout=120,
+            )
+
         # ── 6. Read APP_KEY ───────────────────────────────────────────────────
         app_key = ""
         env_file = project_dir / ".env"
-        if env_file.exists():
-            for line in env_file.read_text().splitlines():
-                if line.startswith("APP_KEY="):
-                    app_key = line.split("=", 1)[1].strip()
-                    break
+        kit_env = env_file.read_text() if env_file.exists() else ""
+        for line in kit_env.splitlines():
+            if line.startswith("APP_KEY="):
+                app_key = line.split("=", 1)[1].strip()
+                break
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
         ctx = {**context, "app_key": app_key, "app_slug": app_name}
-        for template_path, dest_path in templates:
-            rendered = _jinja_env.get_template(template_path).render(ctx)
+        ci_template = CI_TEMPLATES.get(context.get("ci_provider", "none"))
+        to_render = [*templates, ci_template] if ci_template else templates
+        for template_path, dest_path, *extra in to_render:
+            rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(rendered)
             if dest_path.endswith(".sh"):
                 dest.chmod(0o755)
 
-        env_docker = _jinja_env.get_template(".env.docker.j2").render(ctx)
+        # The template only lists what Docker changes; everything else the starter
+        # kit's ``.env`` sets (SESSION_*, CACHE_STORE, MAIL_*, ...) is kept.
+        overrides = _jinja_env.get_template(".env.docker.j2").render(ctx)
+        env_docker = _merge_env(kit_env, overrides)
         (project_dir / ".env.docker").write_text(env_docker)
         (project_dir / ".env").write_text(env_docker)  # ready for docker compose
+        _gitignore_env_docker(project_dir)
 
         # ── 8. Zip the project ────────────────────────────────────────────────
         _EXCLUDE_TOPS = {"vendor", "node_modules", ".git"}

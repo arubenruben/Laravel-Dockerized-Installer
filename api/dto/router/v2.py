@@ -1,5 +1,5 @@
 import logging
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -16,6 +16,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v2", tags=["v2"])
 
 PHP_VERSION_PATTERN = r"^\d+\.\d+$"
+# What Docker accepts as a network name.
+PROXY_NETWORK_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+# A Laravel locale code: ``pt``, ``fil``, ``pt_BR``.
+LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
 
 
 # ── Inertia starter-kit route ────────────────────────────────────────────────
@@ -44,6 +48,13 @@ PHP_VERSION_PATTERN = r"^\d+\.\d+$"
         200: {
             "content": {"application/zip": {}},
             "description": "Ready-to-run Laravel + Inertia.js Docker project zip",
+        },
+        422: {
+            "description": (
+                "Invalid parameters, e.g. `horizon=true` without `queue=redis`, a `locale` that is "
+                "not a language code such as `pt` or `pt_BR`, or a `proxy_network` that is not a "
+                "valid Docker network name"
+            )
         },
         500: {"description": "Server-side project generation failed"},
     },
@@ -100,9 +111,87 @@ async def new_inertia(
         le=65535,
         description="Host port mapped to the Laravel app container (port 8000 inside in dev, 80 in stage/prod).",
     ),
+    locale: str = Query(
+        default="en",
+        pattern=LOCALE_PATTERN,
+        description=(
+            "Default locale of the app, e.g. `pt` or `pt_BR`: a lowercase language code of 2 or 3 "
+            "letters, optionally followed by `_` and an uppercase region. Sets `APP_LOCALE` and "
+            "`APP_FALLBACK_LOCALE` in the generated `.env`, and their defaults in the staging and "
+            "production Compose stacks (`${APP_LOCALE:-pt}`), so `config/app.php` needs no changes "
+            "and a deploy can still override either variable. Translation files (`lang/`) and "
+            "`APP_FAKER_LOCALE` are not touched."
+        ),
+    ),
+    proxy_network: Optional[str] = Query(
+        default=None,
+        pattern=PROXY_NETWORK_PATTERN,
+        max_length=64,
+        description=(
+            "Name of an existing external Docker network that a shared reverse proxy "
+            "(Traefik, Caddy, nginx-proxy, ...) is attached to. When set, the staging and "
+            "production `app` services publish no host port; instead they join that network "
+            "under the alias `<app-slug>-stage` / `<app-slug>-prod`, which the proxy routes "
+            "to (`http://<alias>:80`). `worker`, `db` and `redis` stay on the stack's own "
+            "network. Create the network once with `docker network create <name>`. When "
+            "omitted, `app` publishes `${APP_PORT}:80` as before. The dev stack is not affected."
+        ),
+    ),
+    ci_provider: Literal["none", "github", "gitlab"] = Query(
+        default="none",
+        description=(
+            "Add a CI pipeline that builds the production `Dockerfile` and pushes the image to the "
+            "provider's container registry, so the staging/production stacks can deploy it "
+            "(`APP_IMAGE` / `IMAGE_TAG`, then `pull` and `up -d --no-build`). `github` adds "
+            "`.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io/<owner>/<repo>`); "
+            "`gitlab` adds `.gitlab-ci.yml` (Docker-in-Docker, the project's GitLab Container "
+            "Registry). Both tag the image with the short commit SHA, `latest` on the default "
+            "branch, and `stable` on version tags; the generated README lists the full scheme. "
+            "`none` (the default) adds no file."
+        ),
+    ),
+    max_upload_mb: int = Query(
+        default=10,
+        ge=1,
+        le=1024,
+        description=(
+            "Largest file upload the app accepts, in MB. Sets PHP's `upload_max_filesize` to this "
+            "value and `post_max_size` plus nginx's `client_max_body_size` to this value + 2 MB, "
+            "so the request limit leaves room for the form fields around the file."
+        ),
+    ),
     db: Literal["mysql", "postgres", "sqlite"] = Query(
         default="mysql",
         description="Database engine to configure in the Compose stacks and .env.",
+    ),
+    queue: Literal["database", "redis", "sync"] = Query(
+        default="database",
+        description=(
+            "Queued job processing (`QUEUE_CONNECTION`). With `database` or `redis`, every stack gets a "
+            "`worker` service that processes queued jobs in the background. `database` works out of the "
+            "box, because the starter kit ships the `jobs` table migration. `redis` also adds a Redis "
+            "service (password-protected and persistent in stage/prod) and installs the pure-PHP "
+            "`predis/predis` client. `sync` means no queue: no worker and no Redis, and jobs run inline "
+            "in the web request."
+        ),
+    ),
+    telescope: bool = Query(
+        default=False,
+        description=(
+            "Install `laravel/telescope` for local debugging (requests, queries, jobs, exceptions), "
+            "served at `/telescope` in the dev stack. It is a `require-dev` package, so the "
+            "staging/production image (`composer install --no-dev`) does not contain it; the app "
+            "registers its provider only when the package is present, so those stacks boot normally."
+        )
+    ),
+    horizon: bool = Query(
+        default=False,
+        description=(
+            "Run the queue with Laravel Horizon instead of a plain `queue:listen` / `queue:work` "
+            "worker: installs `laravel/horizon` (config, `HorizonServiceProvider`, dashboard at "
+            "`/horizon`) and makes the `worker` service run `php artisan horizon`. Requires "
+            "`queue=redis`; any other `queue` is rejected with a `422`."
+        ),
     ),
     app_name: str = Query(
         default="my-app",
@@ -120,15 +209,27 @@ async def new_inertia(
 
     - ``Dockerfile`` – PHP ``php_version``-fpm image; builds assets (``npm run build``) and
       installs Composer dependencies at build time, serves via nginx + php-fpm
-    - ``docker-compose.yml`` – dev stack: app (``php artisan serve``) + **vite** (Node 20) +
-      db, app on ``app_port``, Vite on 5173
+    - ``docker-compose.yml`` – dev stack: app (``php artisan serve``) + **vite** (dev server on a PHP CLI image
+      with Node.js) + **worker** (``queue:listen``, or ``php artisan horizon`` when ``horizon=true``; none when
+      ``queue=sync``) + db (+ redis when ``queue=redis``), app on ``app_port``, Vite on 5173
     - ``docker-compose.stage.yml`` / ``docker-compose.prod.yml`` – nginx + php-fpm stacks built
-      from the same Dockerfile, no source bind mount or Vite sidecar, secrets via env vars
+      from the same Dockerfile, no source bind mount or Vite sidecar, secrets via env vars, plus
+      a **worker** (``queue:work``, or ``php artisan horizon`` when ``horizon=true``; run as
+      ``www-data``, none when ``queue=sync``) that reuses the app image (and a password-protected,
+      persistent redis when ``queue=redis``); with ``proxy_network`` the ``app`` publishes no
+      port and joins that external network under an alias for the reverse proxy to route to
     - ``docker/nginx.conf``, ``docker/dev.entrypoint.sh``, ``docker/prod.entrypoint.sh`` –
-      nginx vhost and the dev/stage-prod entrypoint scripts
+      nginx vhost (with ``client_max_body_size`` and larger FastCGI header buffers) and the
+      dev/stage-prod entrypoint scripts (the latter also has a ``worker`` mode)
+    - ``docker/php/app.ini`` – PHP ``upload_max_filesize`` / ``post_max_size`` (from
+      ``max_upload_mb``) and ``memory_limit``, installed as ``conf.d/zz-app.ini``
     - ``.dockerignore`` – excludes ``.git``, ``node_modules``, ``vendor``, ``public/build``,
       ``.env*``, and log files from the build context
     - ``.env`` / ``.env.docker`` – pre-filled environment variables including a generated ``APP_KEY``
+      and the ``locale`` as ``APP_LOCALE`` / ``APP_FALLBACK_LOCALE``
+    - ``.github/workflows/docker-publish.yml`` (``ci_provider=github``) or ``.gitlab-ci.yml``
+      (``ci_provider=gitlab``) – builds the ``Dockerfile`` and pushes the image to ``ghcr.io`` /
+      the GitLab Container Registry; ``none`` adds neither
 
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the dev containers start.
@@ -140,16 +241,28 @@ async def new_inertia(
             detail=f"Unknown auth_features: {unknown}. Valid values: {sorted(AUTH_FEATURE_KEYS)}",
         )
 
+    if horizon and queue != "redis":
+        raise HTTPException(status_code=422, detail="horizon=true requires queue=redis.")
+
     template_context = {
         "php_version": php_version,
         "app_port": str(app_port),
+        "locale": locale,
+        "proxy_network": proxy_network,
+        "ci_provider": ci_provider,
+        "max_upload_mb": max_upload_mb,
+        # Headroom for the other form fields and multipart framing around the file.
+        "post_max_mb": max_upload_mb + 2,
         "db": db,
+        "queue": queue,
+        "horizon": horizon,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,
         "teams": teams,
         "testing_framework": testing_framework,
         "install_boost": install_boost,
+        "telescope": telescope,
         "auth_features": auth_features,
     }
 
