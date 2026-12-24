@@ -260,6 +260,7 @@ api/
     ├── docker-compose.yml.j2      Compose file for standard releases
     ├── docker-compose-inertia.yml.j2  Compose file with Vite service for Inertia projects (v1)
     ├── entrypoint.sh.j2           Container startup script for Inertia projects (v1)
+    ├── wait-for-db.sh.j2          Waits for the database; included by the three entrypoints
     ├── README.docker.md.j2        README template for standard releases
     ├── README.inertia.md.j2       README template for Inertia projects (v1)
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)

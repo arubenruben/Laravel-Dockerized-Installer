@@ -59,6 +59,8 @@ docker compose exec app bash
 docker compose exec app php artisan migrate
 ```
 
+The container also runs the migrations every time it starts. If one fails, the container exits with the migration's error and Docker starts it again, so look for the **first** failure in `docker compose logs app`: {% if db != 'postgres' %}what the migration did before it failed is not undone, so later runs can stop on a different error, such as "table already exists"{% else %}that is the one to fix{% endif %}.
+
 ### Environment variables in development
 
 A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request.
