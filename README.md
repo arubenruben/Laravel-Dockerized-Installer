@@ -220,6 +220,8 @@ docker compose up --build
 
 Swagger UI: `http://localhost:8000/docs`
 
+The list of Laravel releases that `/v1/release` offers is fetched from GitHub in the background and refreshed every 6 hours. If GitHub cannot be reached, everything else works, and `/v1/release` answers `503` until the list arrives. Set `GITHUB_TOKEN` (a token without any permission is enough) if the server shares its IP address with others and runs into GitHub's limit of 60 unauthenticated requests an hour.
+
 ---
 
 ## Project structure
