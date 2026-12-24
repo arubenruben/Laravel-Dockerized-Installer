@@ -226,7 +226,7 @@ def test_without_it_the_port_is_published_and_no_network_is_declared(client, sta
     assert compose["services"]["app"]["ports"] == [f"${{APP_PORT:-{default_port}}}:80"]
     assert "networks" not in compose
     assert all("networks" not in service for service in compose["services"].values())
-    assert "proxy" not in text
+    assert "docker network create" not in text
     assert "external" not in text
 
 

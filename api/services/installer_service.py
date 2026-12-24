@@ -254,14 +254,14 @@ _WITH_MIDDLEWARE_RE = re.compile(
     r"(->withMiddleware\(function \(Middleware \$middleware\)(?:: void)?\s*\{\n)"
 )
 
-_TRUST_PROXIES_SNIPPET = """        // The app container is only ever reached through the Docker
-        // reverse proxy (see docker-compose.*.yml), which terminates TLS
-        // and forwards plain HTTP with X-Forwarded-* headers. Without
-        // trusting it, Laravel sees every request as HTTP and generates
-        // insecure (http://) URLs for assets, redirects, etc., and
-        // $request->ip() resolves to the proxy instead of the real client.
+_TRUST_PROXIES_SNIPPET = """        // The reverse proxy in front of the app terminates TLS and forwards
+        // plain HTTP with X-Forwarded-* headers. Without trusting it, Laravel
+        // sees every request as HTTP and generates insecure (http://) URLs
+        // for assets, redirects, etc., and $request->ip() resolves to the
+        // proxy instead of the real client. There is no `at:` on purpose: the
+        // trusted addresses come from config/trustedproxy.php, and trusting
+        // every sender ('*') would let any client choose its own IP address.
         $middleware->trustProxies(
-            at: '*',
             headers: SymfonyRequest::HEADER_X_FORWARDED_FOR
                 | SymfonyRequest::HEADER_X_FORWARDED_HOST
                 | SymfonyRequest::HEADER_X_FORWARDED_PORT
@@ -270,21 +270,48 @@ _TRUST_PROXIES_SNIPPET = """        // The app container is only ever reached th
 
 """
 
+# Laravel's ``TrustProxies`` middleware reads this file when ``trustProxies()`` gets no ``at:``.
+_TRUSTED_PROXY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Trusted Proxies
+    |--------------------------------------------------------------------------
+    |
+    | Comma-separated addresses or CIDR ranges of the reverse proxies whose
+    | X-Forwarded-* headers are believed; anyone else's are ignored. The
+    | default is the private and loopback ranges: they cover a proxy on a
+    | Docker network, and one on the host that reaches the published port
+    | through the bridge gateway. Set TRUSTED_PROXIES to narrow it to your
+    | proxy, or to add one that connects from a public address.
+    |
+    */
+
+    'proxies' => env('TRUSTED_PROXIES') ?: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,::1,fc00::/7',
+
+];
+"""
+
 _LAST_USE_STATEMENT_RE = re.compile(r"(^use [^\n]+;\n)(?!use )", re.MULTILINE)
 
 
 def _configure_trusted_proxies(project_dir: Path) -> None:
     """
-    Trust the Docker reverse proxy's forwarded headers in ``bootstrap/app.php``.
+    Trust the reverse proxy's forwarded headers in ``bootstrap/app.php``.
 
-    The generated app container is only reachable through an external
-    TLS-terminating reverse proxy on the Docker ``proxy-net`` network, which
+    The generated app sits behind a TLS-terminating reverse proxy, which
     forwards plain HTTP. Without ``trustProxies``, ``Request::isSecure()``
     always evaluates to false (causing Vite/route URLs to be generated as
     ``http://`` and get blocked as mixed content once loaded over HTTPS),
     and ``$request->ip()`` resolves to the proxy rather than the real
     client, silently breaking per-IP rate limiting (e.g. Fortify's login
     throttle).
+
+    Only the addresses in ``config/trustedproxy.php`` are trusted (private
+    ranges, or ``TRUSTED_PROXIES``). Trusting every sender would let a client
+    pick its own IP, which gets around that same rate limiting.
     """
     app_php = project_dir / "bootstrap" / "app.php"
     if not app_php.is_file():
@@ -306,6 +333,11 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
         if not import_count:
             return
     app_php.write_text(patched)
+
+    config = project_dir / "config" / "trustedproxy.php"
+    if not config.exists():
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(_TRUSTED_PROXY_CONFIG)
 
 
 _PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
@@ -390,14 +422,23 @@ def _configure_force_https_scheme(project_dir: Path) -> None:
     forward ``X-Forwarded-Proto``, generated URLs still stay ``https://``
     whenever ``APP_URL`` itself is HTTPS.
     """
+    _patch_boot_with_url_facade(project_dir, _FORCE_SCHEME_SNIPPET, marker="forceScheme")
+
+
+def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str) -> None:
+    """
+    Prepend ``snippet`` to ``AppServiceProvider::boot()`` and import the ``URL`` facade.
+
+    Does nothing if the provider already contains ``marker``, so it is idempotent.
+    """
     provider_php = project_dir / "app" / "Providers" / "AppServiceProvider.php"
     if not provider_php.is_file():
         return
     original = provider_php.read_text()
-    if "forceScheme" in original:
+    if marker in original:
         return
     patched, count = _BOOT_METHOD_RE.subn(
-        r"\1" + _FORCE_SCHEME_SNIPPET, original, count=1
+        lambda match: match.group(1) + snippet, original, count=1
     )
     if not count:
         return
@@ -408,6 +449,30 @@ def _configure_force_https_scheme(project_dir: Path) -> None:
         if not import_count:
             return
     provider_php.write_text(patched)
+
+
+_FORCE_ROOT_URL_SNIPPET = """        // Build every link from APP_URL instead of the request's Host header,
+        // which the client controls: a password-reset request sent with a
+        // forged host would otherwise email a link, token included, that
+        // points to the attacker's site. Locally the host still follows the
+        // request, so the app also works from another device on the network.
+        $root = rtrim((string) config('app.url'), '/');
+        if ($root !== '' && ! $this->app->environment('local')) {
+            URL::forceRootUrl($root);
+        }
+
+"""
+
+
+def _configure_root_url(project_dir: Path) -> None:
+    """
+    Build absolute URLs from ``APP_URL`` in ``AppServiceProvider::boot()``, except locally.
+
+    By default Laravel takes the host of the links it generates from the request
+    (``Host``, or ``X-Forwarded-Host`` from a trusted proxy), so whoever sends the
+    request picks the host of the links in the emails it triggers.
+    """
+    _patch_boot_with_url_facade(project_dir, _FORCE_ROOT_URL_SNIPPET, marker="forceRootUrl")
 
 
 # Matches the entry whether ``telescope:install`` wrote it fully qualified
@@ -841,6 +906,8 @@ def _build_inertia_project_zip_sync(
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
+        # Each of these two goes to the top of boot(), so the scheme ends up first.
+        _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
         _run(["npm", "install"], cwd=project_dir, env=env, timeout=300)
 

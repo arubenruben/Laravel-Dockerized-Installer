@@ -182,6 +182,8 @@ CORPUS = "\n".join(
 # (what the README says, what the generator or templates contain for it)
 CLAIMS = [
     ("trustProxies", "trustProxies"),
+    ("config/trustedproxy.php", "trustedproxy.php"),
+    ("URL::forceRootUrl", "URL::forceRootUrl"),
     ("URL::forceScheme('https')", "URL::forceScheme('https')"),
     ("AddLinkHeadersForPreloadedAssets", "AddLinkHeadersForPreloadedAssets"),
     ("@import", "_REMOTE_FONT_IMPORT_RE"),
