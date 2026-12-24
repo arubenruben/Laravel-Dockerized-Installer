@@ -717,6 +717,8 @@ def _build_inertia_project_zip_sync(
        ``_configure_telescope_dev_only`` so the ``--no-dev`` image still boots.
        If ``horizon`` is set, ``composer require laravel/horizon`` (same rule),
        ``package:discover`` and ``horizon:install``.
+       If ``install_boost`` is set, ``composer require laravel/boost --dev``
+       (same rule), then ``package:discover``.
     4. ``npm install`` — required before ``install:features`` because chisel's
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
@@ -733,15 +735,6 @@ def _build_inertia_project_zip_sync(
     """
     app_name = slugify_app_name(context["app_name"])
     env = _build_env()
-
-    # Optional: install laravel/boost globally
-    if context.get("install_boost"):
-        _run(
-            ["composer", "global", "require", "laravel/boost", "--dev", "--no-interaction", "-q"],
-            cwd="/tmp",
-            env=env,
-            timeout=180,
-        )
 
     package_ref = _starter_kit_ref(
         context["starter_kit"], context["auth_provider"], context["teams"]
@@ -893,6 +886,24 @@ def _build_inertia_project_zip_sync(
             )
             _run(
                 ["php", "artisan", "horizon:install", "--no-interaction"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
+
+        # ── 3e. Laravel Boost (dev only) ──────────────────────────────────────
+        # Only the package: ``boost:install`` configures the AI agents it finds on
+        # the machine it runs on, so the user runs it (see the generated README).
+        # Same ``--no-scripts`` rule as step 3.
+        if context.get("install_boost"):
+            _run(
+                ["composer", "require", "laravel/boost", "--dev", "--no-interaction", "--no-scripts"],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            _run(
+                ["php", "artisan", "package:discover", "--ansi"],
                 cwd=project_dir,
                 env=env,
                 timeout=60,

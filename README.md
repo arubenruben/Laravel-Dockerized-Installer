@@ -82,7 +82,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 | `auth_provider` | `laravel` \| `workos` | `laravel` | Authentication provider — Laravel built-in (Breeze) or WorkOS AuthKit |
 | `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`) |
 | `testing_framework` | `phpunit` \| `pest` | `phpunit` | Testing framework to scaffold |
-| `install_boost` | `boolean` | `false` | Install `laravel/boost` for AI-assisted coding |
+| `install_boost` | `boolean` | `false` | Add `laravel/boost`, for AI-assisted coding, to the project's `require-dev`. The generated README explains how to configure your AI agents with it |
 | `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation` |
 
 #### Shared Docker parameters

@@ -57,7 +57,18 @@ docker compose exec app bash
 
 # Run migrations
 docker compose exec app php artisan migrate
+```{% if install_boost %}
+
+## Laravel Boost
+
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so run its installer once, with the containers running, and pick them:
+
+```bash
+docker compose exec app php artisan boost:install
 ```
+
+The MCP server it registers is started by the agent with `php artisan boost:mcp`, which needs PHP on your machine. Without it, change that command in the agent's MCP configuration (e.g. `.mcp.json`) to `docker compose exec -T app php artisan boost:mcp`.
+{% endif %}
 
 ## Security updates
 
