@@ -11,6 +11,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     php8.4-mysql php8.4-pgsql php8.4-sqlite3 php8.4-gd php8.4-bcmath \
     && rm -rf /var/lib/apt/lists/*
 
+# Fails the build when the installed PHP predates the fixes for CVE-2026-109618 and
+# CVE-2026-109619 (Debian ships upstream's 8.4 releases as security updates). Keep the
+# version equal to the 8.4 entry of api/services/php_versions.py.
+RUN php -r 'if (version_compare(PHP_VERSION, "8.4.27", "<")) { fwrite(STDERR, "PHP " . PHP_VERSION . " is older than 8.4.27\n"); exit(1); }'
+
 # ── Composer ────────────────────────────────────────────────────────────────
 RUN curl -sS https://getcomposer.org/installer \
     | php -- --install-dir=/usr/local/bin --filename=composer

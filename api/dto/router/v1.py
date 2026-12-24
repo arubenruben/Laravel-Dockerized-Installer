@@ -11,12 +11,17 @@ from services.installer_service import (
     build_inertia_project_zip,
     slugify_app_name,
 )
+from services.php_versions import (
+    DEFAULT_PHP_VERSION,
+    INERTIA_MINIMUM_PHP_BRANCH,
+    PHP_VERSION_DESCRIPTION,
+    PHP_VERSION_PATTERN,
+    php_version_error,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["v1"])
-
-PHP_VERSION_PATTERN = r"^\d+\.\d+$"
 
 
 @router.get(
@@ -28,7 +33,7 @@ PHP_VERSION_PATTERN = r"^\d+\.\d+$"
             "content": {"application/zip": {}},
             "description": "Laravel zip ready to use with Docker",
         },
-        422: {"description": "Unknown or invalid version supplied"},
+        422: {"description": "Unknown Laravel version, or a `php_version` without the latest security fixes"},
         502: {"description": "Failed to fetch release zip from GitHub"},
         503: {"description": "Version list not yet available"},
     },
@@ -39,9 +44,9 @@ async def download(
         description="Laravel release version to download",
     ),
     php_version: str = Query(
-        default="8.4",
+        default=DEFAULT_PHP_VERSION,
         pattern=PHP_VERSION_PATTERN,
-        description="PHP version used in the Dockerfile (e.g. 8.4, 8.2)",
+        description=PHP_VERSION_DESCRIPTION,
     ),
     app_port: int = Query(
         default=8080,
@@ -62,7 +67,7 @@ async def download(
     Downloads the official Laravel source zip for the requested **version**,
     then renders and injects Docker scaffold files:
 
-    - `Dockerfile` – PHP `php_version`-fpm image (default: 8.4)
+    - `Dockerfile` – PHP `php_version`-cli image (default: the first 8.4 release with the latest security fixes)
     - `docker-compose.yml` – app + nginx + MySQL 8 + Redis 7, exposed on `app_port` (default: 8080)
     - `docker/nginx/default.conf` – Nginx virtual host
     - `.env.docker` – pre-filled environment variables for Docker
@@ -70,6 +75,15 @@ async def download(
     All parameters have defaults — just pick a `version` for a quick start.  
     Run `cp .env.docker .env && docker compose up --build` to get started.
     """
+    if error := php_version_error(php_version):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{error} A Laravel release that only runs on an unfixed PHP branch can no longer "
+                "be generated."
+            ),
+        )
+
     version_enum = github_service.get_version_enum()
     if version_enum is None:
         raise HTTPException(
@@ -135,6 +149,7 @@ async def download(
             "content": {"application/zip": {}},
             "description": "Ready-to-run Laravel + Inertia.js Docker project zip",
         },
+        422: {"description": "Invalid parameters, e.g. a `php_version` without the latest security fixes"},
         500: {"description": "Server-side project generation failed"},
     },
     tags=["v1"],
@@ -180,9 +195,9 @@ async def new_inertia(
     ),
     # ── Shared Docker parameters ─────────────────────────────────────────────
     php_version: str = Query(
-        default="8.4",
+        default=DEFAULT_PHP_VERSION,
         pattern=PHP_VERSION_PATTERN,
-        description="PHP version used in the generated Dockerfile (e.g. 8.4, 8.2).",
+        description=PHP_VERSION_DESCRIPTION,
     ),
     app_port: int = Query(
         default=8080,
@@ -215,6 +230,9 @@ async def new_inertia(
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the containers start.
     """
+    if error := php_version_error(php_version, minimum_branch=INERTIA_MINIMUM_PHP_BRANCH):
+        raise HTTPException(status_code=422, detail=error)
+
     unknown = [f for f in auth_features if f not in AUTH_FEATURE_KEYS]
     if unknown:
         raise HTTPException(

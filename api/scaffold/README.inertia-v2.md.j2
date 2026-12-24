@@ -32,7 +32,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit and FastCGI header buffers |
-| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`) and `memory_limit`; installed as `conf.d/zz-app.ini` |
+| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit` and request-parsing limits; installed as `conf.d/zz-app.ini` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if queue != 'sync' %} (used by the queue worker){% endif %} |
 | `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
@@ -293,6 +293,26 @@ The stacks serve plain HTTP and do not terminate TLS. For anything beyond a tria
 
 If the proxy runs in Docker on the same host, you can skip the published port: regenerate the project with `proxy_network=<name>` (an existing Docker network the proxy is attached to) and `app` joins that network under the alias `{{ app_slug }}-stage` / `{{ app_slug }}-prod` instead.
 {%- endif %}
+
+## Security updates
+
+PHP and the operating system are part of the image, so a security update reaches staging or production only when the image is rebuilt **and** redeployed: an image built before a fix stays vulnerable until it is replaced.
+
+1. This project uses PHP {{ php_version }}, {% if php_version.count('.') == 2 %}a pinned release. To move to a newer one, change the version in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service in `docker-compose.yml`{% else %}a branch whose tag follows its latest release. Pin a patch release instead (`FROM` in the `Dockerfile`, `image` of the `vite` service in `docker-compose.yml`) to control when it changes{% endif %}.
+2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml build --pull
+   docker compose -f docker-compose.prod.yml up -d
+   ```
+
+3. Check the version the containers run:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml exec app php -v
+   ```
+
+PHP must be at least 8.3.36, 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
 
 ## Storage and persistent data
 

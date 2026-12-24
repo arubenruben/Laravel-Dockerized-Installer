@@ -54,11 +54,10 @@ def _nginx_directives(archive: zipfile.ZipFile) -> str:
 def test_defaults_allow_10m_uploads_in_a_12m_request(client):
     archive = _get_project(client)
 
-    assert _ini_values(archive) == {
-        "upload_max_filesize": "10M",
-        "post_max_size": "12M",
-        "memory_limit": "256M",
-    }
+    ini = _ini_values(archive)
+    assert ini["upload_max_filesize"] == "10M"
+    assert ini["post_max_size"] == "12M"
+    assert ini["memory_limit"] == "256M"
     assert "client_max_body_size 12M;" in _nginx_directives(archive)
 
 

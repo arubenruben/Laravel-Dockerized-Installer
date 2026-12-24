@@ -42,7 +42,7 @@ COSMETIC_VARIANTS = [
     {"install_boost": "true"},
     {"locale": "pt_BR"},
     {"max_upload_mb": "1024"},
-    {"php_version": "8.2"},
+    {"php_version": "8.5"},
     {"app_port": "9090"},
     {"auth_features": ["2fa", "passkeys"]},
     {"app_name": "Café & Co / Ünï | 100%"},

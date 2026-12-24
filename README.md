@@ -43,7 +43,7 @@ Downloads an official Laravel release from GitHub and injects Docker scaffold fi
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `version` | `string` | ✅ | — | Laravel release tag (e.g. `v11.0.0`) |
-| `php_version` | `string` | | `8.4` | PHP version in the Dockerfile |
+| `php_version` | `string` | | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | | `8080` | Host port mapped to the app container |
 | `db` | `mysql` \| `postgres` \| `sqlite` | ✅ | — | Database engine |
 | `app_name` | `string` | | `Laravel` | `APP_NAME` value in `.env` |
@@ -89,7 +89,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `php_version` | `string` | `8.4` | PHP version in the Dockerfile |
+| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`), 8.3 or later. See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | `8080` | Host port mapped to the Laravel app container |
 | `db` | `mysql` \| `postgres` \| `sqlite` | `mysql` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
@@ -151,7 +151,7 @@ Every parameter of `/v1/new-inertia` is accepted with the same name, values and 
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
 | `ci_provider` | `none` \| `github` \| `gitlab` | `none` | Adds a pipeline that builds the `Dockerfile` and pushes the image to the provider's registry, for the staging/production stacks to deploy: `.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io`) or `.gitlab-ci.yml` (GitLab CI, the project's Container Registry). `none` adds no file |
 
-Invalid values are rejected with `422`: `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`.
+Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`.
 
 **Archive contents:**
 
@@ -165,7 +165,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
     ├── docker/
     │   ├── nginx.conf                 ← vhost: upload limit, FastCGI header buffers
-    │   ├── php/app.ini                ← upload limits and memory_limit
+    │   ├── php/app.ini                ← upload limits, memory_limit, request-parsing limits
     │   ├── dev.entrypoint.sh          ← dev: composer install, migrate, wait for Vite
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
     ├── .dockerignore
@@ -199,7 +199,7 @@ Source patches applied to the generated Laravel project (the generator is shared
 
 In the v2 Docker files:
 
-- **nginx and PHP:** `client_max_body_size`, `upload_max_filesize` and `post_max_size` follow `max_upload_mb`, and the FastCGI header buffers are 16k so several `Set-Cookie` headers do not cause `502 upstream sent too big header`. PHP's `memory_limit` is 256M.
+- **nginx and PHP:** `client_max_body_size`, `upload_max_filesize` and `post_max_size` follow `max_upload_mb`, and the FastCGI header buffers are 16k so several `Set-Cookie` headers do not cause `502 upstream sent too big header`. PHP's `memory_limit` is 256M, and session upload progress, which Laravel does not use, is off.
 - **Storage:** uploads (and the SQLite database, with `db=sqlite`) live in named volumes, shared by `app` and `worker`. On every boot the entrypoint recreates `storage/`, gives `www-data` ownership and creates the `public/storage` link; it also runs the migrations.
 - **Worker:** runs as `www-data` and gets `WORKER_STOP_GRACE_PERIOD` (default `90s`) to finish its job when stopped; it starts once `app` is healthy, i.e. migrations have run.
 - **Configuration:** `APP_ENV`, `APP_DEBUG=false` and every runtime setting come from the environment; `APP_KEY`, `APP_URL` and the database and Redis passwords are required, and Compose refuses to start without them.
@@ -211,7 +211,7 @@ In the v2 Docker files:
 ## Running the API with Docker
 
 A `docker-compose.yml` is included at the root of this repository. The image
-bundles PHP 8.2, Composer, Node.js 20, and the Laravel installer so every
+bundles PHP 8.4, Composer, Node.js 20, and the Laravel installer so every
 endpoint can run `laravel new` / scaffold logic entirely inside the container.
 
 ```bash
@@ -219,6 +219,25 @@ docker compose up --build
 ```
 
 Swagger UI: `http://localhost:8000/docs`
+
+---
+
+## Security
+
+On 21 October 2026 PHP published two unauthenticated remote code executions, CVE-2026-109618 ([GHSA-w8hw-w9fx-j79w](https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w)) and CVE-2026-109619 ([GHSA-6wmf-4rv5-p3rp](https://github.com/php/php-src/security/advisories/GHSA-6wmf-4rv5-p3rp)). Updating PHP is the only complete fix, so `php_version` only accepts:
+
+| Branch | First fixed release |
+|---|---|
+| 8.2 (`/v1/release` only) | `8.2.35` |
+| 8.3 | `8.3.36` |
+| 8.4 | `8.4.27` |
+| 8.5 | `8.5.12` |
+
+Older patch releases, and branches below 8.2, which never got the fix, are rejected with a `422`. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
+
+**Projects generated before this change** should set a fixed release in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service (`php:8.4.27-fpm-alpine`, `php:8.4.27-cli-alpine`), then rebuild with `docker compose build --pull` and redeploy: an image built before the fix stays vulnerable until it is replaced.
+
+The API image is rebuilt without cache every week, and its build fails if Debian's PHP is older than the fixed release.
 
 ---
 
@@ -232,6 +251,7 @@ api/
 │   └── v2.py                      Route definitions (/v2/new-inertia)
 ├── services/
 │   ├── github_service.py          Fetches Laravel release list and source zips from GitHub
+│   ├── php_versions.py            Oldest patched release of each PHP branch, and the default
 │   └── installer_service.py       Builds zip archives (server-side scaffolding + Jinja2 templates)
 └── scaffold/
     ├── Dockerfile.j2              Dockerfile for standard releases
@@ -247,7 +267,7 @@ api/
     ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + db (+ redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
-    ├── php.ini.j2                 v2 PHP upload limits and memory_limit
+    ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits
     ├── dev.entrypoint.sh.j2       v2 dev entrypoint
     ├── prod.entrypoint.sh.j2      v2 staging/production entrypoint (web and worker modes)
     ├── dockerignore.j2            v2 .dockerignore
