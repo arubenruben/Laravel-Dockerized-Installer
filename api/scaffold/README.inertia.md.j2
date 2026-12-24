@@ -57,7 +57,12 @@ docker compose exec app bash
 
 # Run migrations
 docker compose exec app php artisan migrate
-```{% if install_boost %}
+```
+
+### Environment variables in development
+
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request.
+{% if install_boost %}
 
 ## Laravel Boost
 

@@ -84,6 +84,10 @@ docker compose logs -f worker
 docker compose exec worker php artisan horizon:terminate
 {% endif %}```
 
+### Environment variables in development
+
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request{% if queue != 'sync' %}; restart the worker (`docker compose restart worker`) for it to see the change{% endif %}.
+
 ## Queue
 {% if queue == 'sync' %}
 
