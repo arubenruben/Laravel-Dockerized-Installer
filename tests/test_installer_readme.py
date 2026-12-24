@@ -186,7 +186,7 @@ CLAIMS = [
     ("URL::forceRootUrl", "URL::forceRootUrl"),
     ("URL::forceScheme('https')", "URL::forceScheme('https')"),
     ("AddLinkHeadersForPreloadedAssets", "AddLinkHeadersForPreloadedAssets"),
-    ("@import", "_REMOTE_FONT_IMPORT_RE"),
+    ("`@fontsource/…`", "@fontsource/"),
     ("`server.host` and `hmr.host`", "hmr: {"),
     ("`public/hot`", "public/hot"),
     ("client_max_body_size", "client_max_body_size"),

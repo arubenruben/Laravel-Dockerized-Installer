@@ -183,71 +183,103 @@ def _starter_kit_ref(starter_kit: str, auth_provider: str, teams: bool) -> str:
     return f"{package}:{branch}" if branch else package
 
 
-_REMOTE_FONT_IMPORT_RE = re.compile(
-    r"^\s*@import\s+url\(['\"]https?://fonts\.(?:bunny\.net|googleapis\.com)[^'\"]*['\"]\)\s*;\s*$",
-    re.MULTILINE,
-)
+def _vite_config(project_dir: Path) -> Path | None:
+    """The kit's Vite configuration: ``vite.config.ts``, or ``.js`` in the Livewire kits."""
+    for name in ("vite.config.ts", "vite.config.js"):
+        if (project_dir / name).is_file():
+            return project_dir / name
+    return None
 
 
-def _strip_remote_font_imports(project_dir: Path) -> None:
+_FONT_IMPORT_RE = re.compile(r"import \{ bunny \} from (['\"])laravel-vite-plugin/fonts\1")
+_BUNNY_FONT_RE = re.compile(r"\bbunny\((\s*)(['\"])(?P<family>[^'\"]+)\2")
+_REMOTE_FONT_PROVIDER_RE = re.compile(r"\b(bunny|google)\b")
+
+
+def _use_npm_fonts(project_dir: Path) -> list[str]:
     """
-    Remove ``@import url(...)`` lines pulling Google/Bunny fonts into the
-    generated project's CSS.
+    Make ``vite.config`` take its fonts from npm packages instead of a CDN.
 
-    Recent ``laravel-vite-plugin`` versions self-host these fonts by
-    fetching them from the network during ``npm run build`` (triggered by
-    chisel's ``install:features`` apply step). The installer server has no
-    route to those font CDNs, so the fetch hangs until it times out and
-    fails the whole build. Stripping the import keeps the build local;
-    the app simply falls back to the default Tailwind font stack.
+    The starter kits declare their font with ``laravel-vite-plugin``'s ``bunny`` provider, which
+    downloads it from fonts.bunny.net on every ``vite build`` and fails the build when it can't:
+    here, and in every ``docker build`` of the generated project. The plugin's ``fontsource``
+    provider reads the same font from an ``@fontsource/*`` package; it takes the same options.
+
+    Returns the npm packages the new configuration needs. Logs a warning if the configuration
+    still names a remote provider, so a change in the kits doesn't go unnoticed.
     """
-    css_dir = project_dir / "resources" / "css"
-    if not css_dir.is_dir():
-        return
-    for css_file in css_dir.rglob("*.css"):
-        original = css_file.read_text()
-        stripped = _REMOTE_FONT_IMPORT_RE.sub("", original)
-        if stripped != original:
-            css_file.write_text(stripped)
+    vite_config = _vite_config(project_dir)
+    if vite_config is None:
+        return []
+    original = vite_config.read_text()
+    packages: list[str] = []
+
+    def to_fontsource(match: re.Match) -> str:
+        packages.append("@fontsource/" + re.sub(r"[^a-z0-9]+", "-", match["family"].lower()).strip("-"))
+        return match.group(0).replace("bunny", "fontsource", 1)
+
+    patched, imports = _FONT_IMPORT_RE.subn(
+        lambda match: match.group(0).replace("bunny", "fontsource", 1), original
+    )
+    if imports:
+        patched = _BUNNY_FONT_RE.sub(to_fontsource, patched)
+        vite_config.write_text(patched)
+    if provider := _REMOTE_FONT_PROVIDER_RE.search(patched):
+        logger.warning(
+            "%s still uses the remote font provider %r: the build of the generated project depends "
+            "on a CDN. Update _use_npm_fonts to what the starter kit ships now.",
+            vite_config.name,
+            provider.group(1),
+        )
+    return sorted(set(packages))
 
 
-_VITE_DEFINE_CONFIG_RE = re.compile(r"defineConfig\(\{")
+_VITE_DEFINE_CONFIG_RE = re.compile(r"defineConfig\(\{\n?")
+_VITE_SERVER_BLOCK_RE = re.compile(r"^( {4}|\t)server: \{\n", re.MULTILINE)
 
-_VITE_DEV_SERVER_CONFIG = """server: {
-        host: '0.0.0.0',
+_VITE_DEV_SERVER_OPTIONS = """        host: '0.0.0.0',
         hmr: {
             host: 'localhost',
         },
-    },
 """
 
 
 def _configure_vite_dev_server(project_dir: Path) -> None:
     """
-    Add an explicit ``server`` block to the generated ``vite.config.ts``.
+    Set ``server.host`` and ``server.hmr.host`` in the generated ``vite.config``.
 
     The dev container runs ``vite --host``, which binds to all interfaces
     (``::``) inside the container. Without an explicit ``server.hmr.host``,
     laravel-vite-plugin falls back to that raw bind address when writing
     ``public/hot``, producing an URL like ``http://[::]:5173`` that's
-    unreachable from the host browser. Laravel then can't detect the dev
-    server and falls back to the (nonexistent) production manifest,
-    raising ``ViteManifestNotFoundException``. Pinning ``host: '0.0.0.0'``
+    unreachable from the host browser. Pinning ``host: '0.0.0.0'``
     and ``hmr.host: 'localhost'`` keeps the container listening everywhere
     while reporting the host-reachable address (via the ``5173:5173`` port
     mapping) for assets/HMR.
+
+    The options go into the ``server`` block the kits ship, or into a new one.
     """
-    vite_config = project_dir / "vite.config.ts"
-    if not vite_config.is_file():
+    vite_config = _vite_config(project_dir)
+    if vite_config is None:
         return
     original = vite_config.read_text()
-    if re.search(r"\bserver\s*:", original):
+    if re.search(r"\bhmr\s*:", original):
         return
-    patched, count = _VITE_DEFINE_CONFIG_RE.subn(
-        "defineConfig({\n    " + _VITE_DEV_SERVER_CONFIG, original, count=1
+    patched, count = _VITE_SERVER_BLOCK_RE.subn(
+        lambda match: match.group(0) + _VITE_DEV_SERVER_OPTIONS, original, count=1
     )
+    if not count and not re.search(r"\bserver\s*:", original):
+        patched, count = _VITE_DEFINE_CONFIG_RE.subn(
+            "defineConfig({\n    server: {\n" + _VITE_DEV_SERVER_OPTIONS + "    },\n", original, count=1
+        )
     if count:
         vite_config.write_text(patched)
+    else:
+        logger.warning(
+            "Could not set server.hmr.host in %s: the dev server will advertise an address the "
+            "browser may not reach.",
+            vite_config.name,
+        )
 
 
 _WITH_MIDDLEWARE_RE = re.compile(
@@ -719,7 +751,8 @@ def _build_inertia_project_zip_sync(
        ``package:discover`` and ``horizon:install``.
        If ``install_boost`` is set, ``composer require laravel/boost --dev``
        (same rule), then ``package:discover``.
-    4. ``npm install`` — required before ``install:features`` because chisel's
+    4. Patch ``vite.config`` and the application (fonts from npm, dev server
+       address, trusted proxies, root URL, ...), then ``npm install`` — required before ``install:features`` because chisel's
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
        sculpts the project according to the requested auth features (default: none).
@@ -910,17 +943,19 @@ def _build_inertia_project_zip_sync(
             )
 
         # ── 4. npm install (chisel apply callback needs node_modules) ─────────
-        # Strip remote Google/Bunny font imports first: laravel-vite-plugin
-        # self-hosts these by fetching them at build time, and this server
-        # has no network route to those font CDNs (see _strip_remote_font_imports).
-        _strip_remote_font_imports(project_dir)
+        # vite.config is patched first: chisel builds the assets in step 5, and the
+        # font packages it then needs are installed here.
+        font_packages = _use_npm_fonts(project_dir)
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
-        _run(["npm", "install"], cwd=project_dir, env=env, timeout=300)
+        npm_install = ["npm", "install"]
+        if font_packages:
+            npm_install += ["--save-dev", *font_packages]
+        _run(npm_install, cwd=project_dir, env=env, timeout=300)
 
         # ── 5. Sculpt auth features via chisel ───────────────────────────────
         # Default: no features. Pass explicit list to select specific ones.
