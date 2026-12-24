@@ -24,6 +24,8 @@ router = APIRouter(prefix="/v2", tags=["v2"])
 
 # What Docker accepts as a network name.
 PROXY_NETWORK_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+# Queue names separated by commas, as ``queue:work --queue`` takes them.
+WORKER_QUEUES_PATTERN = r"^[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*$"
 # A Laravel locale code: ``pt``, ``fil``, ``pt_BR``.
 LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
 
@@ -181,6 +183,17 @@ async def new_inertia(
             "in the web request."
         ),
     ),
+    worker_queues: str = Query(
+        default="default",
+        pattern=WORKER_QUEUES_PATTERN,
+        max_length=255,
+        description=(
+            "Queues the `worker` processes, separated by commas and in priority order, e.g. "
+            "`high,default`. Goes into `queue:work --queue` or, with `horizon=true`, into the "
+            "supervisor in `config/horizon.php`, where Horizon balances them by workload instead of "
+            "strictly in order. No effect with `queue=sync`."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -266,6 +279,7 @@ async def new_inertia(
         "db": db,
         "queue": queue,
         "horizon": horizon,
+        "worker_queues": worker_queues,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,

@@ -141,7 +141,7 @@ def test_dev_worker_waits_for_vendor_then_listens(client):
     command = _compose(_get_project(client), "docker-compose.yml")["services"]["worker"]["command"]
 
     assert "until [ -f vendor/autoload.php ]" in command
-    assert "exec php artisan queue:listen --tries=1 --timeout=0" in command
+    assert "exec php artisan queue:listen --queue=default --tries=1 --timeout=0" in command
     assert command.index("vendor/autoload.php") < command.index("queue:listen")
 
 
@@ -211,9 +211,12 @@ def test_stack_worker_runs_queue_work_through_the_entrypoint_worker_mode(client,
         "php",
         "artisan",
         "queue:work",
+        "--queue=default",
         "--sleep=3",
         "--tries=3",
         "--max-time=3600",
+        "--timeout=${WORKER_TIMEOUT:-60}",
+        "--memory=${WORKER_MEMORY:-128}",
     ]
 
 

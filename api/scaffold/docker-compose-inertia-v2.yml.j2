@@ -81,11 +81,15 @@ services:
     pull_policy: never
     container_name: {{ app_slug }}_worker
     restart: unless-stopped
+    # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
+    # minimal PID 1 that forwards the signal and reaps child processes.
+    init: true
+    stop_signal: SIGTERM
     working_dir: /var/www/html
     command: >
       sh -c "echo 'Waiting for composer dependencies...' &&
              until [ -f vendor/autoload.php ]; do sleep 2; done &&
-             exec php artisan {% if horizon %}horizon{% else %}queue:listen --tries=1 --timeout=0{% endif %}"
+             exec php artisan {% if horizon %}horizon{% else %}queue:listen --queue={{ worker_queues }} --tries=1 --timeout=0{% endif %}"
     volumes:
       - .:/var/www/html
     depends_on:

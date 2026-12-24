@@ -94,6 +94,11 @@ x-app-environment: &app-environment
   DB_DATABASE: /var/www/html/database/data/database.sqlite
 {% endif %}
   QUEUE_CONNECTION: {{ queue }}
+{% if queue != 'sync' %}
+  # Seconds until a job that has not finished is handed to another worker. Keep it above
+  # the longest job timeout, or a job that is still running is run a second time.
+  {{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER: ${{ '{' }}{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER:-90}
+{% endif %}
 {% if queue == 'redis' %}
   REDIS_CLIENT: predis
   REDIS_HOST: redis
@@ -116,7 +121,6 @@ services:
 {% endif %}
     <<: *app-image
     build: .
-    container_name: {{ app_slug }}_app_{{ env_suffix }}
     restart: unless-stopped
 {%- if proxy_network %}
     # No published port: the reverse proxy on the `{{ proxy_network }}` network reaches this
@@ -172,8 +176,11 @@ services:
     # Built or pulled by `app` above; never build it or pull it separately. Pulling
     # it too would race `app`, and a second build of the same image can crash BuildKit.
     pull_policy: never
-    container_name: {{ app_slug }}_worker_{{ env_suffix }}
     restart: unless-stopped
+    # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
+    # minimal PID 1 that forwards the signal and reaps child processes.
+    init: true
+    stop_signal: SIGTERM
     # Arguments to the entrypoint select its worker mode: it prepares storage like
     # `app` does, then runs the command as www-data, not root.
     command:
@@ -191,9 +198,16 @@ services:
 {% endif %}
 {% else %}
       - queue:work
+      # In priority order: a queue is only read while the ones before it are empty.
+      - --queue={{ worker_queues }}
       - --sleep=3
       - --tries=3
       - --max-time=3600
+      # Longest a job may run, unless it sets its own $timeout. Keep it below both
+      # {{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER and WORKER_STOP_GRACE_PERIOD.
+      - --timeout=${WORKER_TIMEOUT:-60}
+      # In MB; the worker exits after the job that exceeds it, and is started again.
+      - --memory=${WORKER_MEMORY:-128}
 {% endif %}
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-90s}
     depends_on:
@@ -212,6 +226,10 @@ services:
       - sqlite_data:/var/www/html/database/data
 {% endif %}
     deploy:
+{% if not horizon %}
+      # How many workers run side by side.
+      replicas: ${QUEUE_WORKERS:-1}
+{% endif %}
       resources:
         limits:
           cpus: "${WORKER_CPU_LIMIT:-1.0}"
@@ -224,7 +242,6 @@ services:
 {% if db == 'mysql' %}
   db:
     image: mysql:8.0
-    container_name: {{ app_slug }}_db_{{ env_suffix }}
     restart: unless-stopped
     environment:
       MYSQL_DATABASE: laravel
@@ -251,7 +268,6 @@ services:
 {% elif db == 'postgres' %}
   db:
     image: postgres:16-alpine
-    container_name: {{ app_slug }}_db_{{ env_suffix }}
     restart: unless-stopped
     environment:
       POSTGRES_DB: laravel
@@ -278,7 +294,6 @@ services:
 {% if queue == 'redis' %}
   redis:
     image: redis:7-alpine
-    container_name: {{ app_slug }}_redis_{{ env_suffix }}
     restart: unless-stopped
     command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\" --save 60 1 --appendonly yes"]
     environment:

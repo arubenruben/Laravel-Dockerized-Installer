@@ -25,6 +25,7 @@ CONTEXT = {
     "db": "sqlite",
     "queue": "database",
     "horizon": False,
+    "worker_queues": "default",
     "app_name": "demo",
     "starter_kit": "react",
     "auth_provider": "laravel",
