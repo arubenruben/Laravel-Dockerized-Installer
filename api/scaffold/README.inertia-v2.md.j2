@@ -137,7 +137,7 @@ If a job can run longer than 60 s, raise `timeout` for its supervisor in `config
 
 ## Laravel Boost
 
-[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so run its installer once, with the containers running, and pick them:
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so every developer runs its installer once in their own clone, with the containers running, and picks theirs. The files it creates are git-ignored, so they don't reach the rest of the team:
 
 ```bash
 docker compose exec app php artisan boost:install
