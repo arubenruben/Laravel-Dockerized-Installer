@@ -59,6 +59,8 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
         "docker-compose.prod.yml",
         {"deploy_env": "production", "env_suffix": "prod"},
     ),
+    ("env.deploy.example.j2", ".env.stage.example", {"deploy_env": "staging", "env_suffix": "stage"}),
+    ("env.deploy.example.j2", ".env.prod.example", {"deploy_env": "production", "env_suffix": "prod"}),
     ("nginx.conf.j2", "docker/nginx.conf"),
     ("php.ini.j2", "docker/php/app.ini"),
     ("php-fpm.conf.j2", "docker/php/fpm.conf"),
@@ -886,18 +888,20 @@ def _merge_env(base: str, overrides: str) -> str:
     return "".join(f"{line}\n" for line in merged)
 
 
-def _gitignore_env_docker(project_dir: Path) -> None:
+def _gitignore(project_dir: Path, *names: str) -> None:
     """
-    Add ``.env.docker`` to the project's ``.gitignore``, unless it is listed already.
+    Add each of ``names`` to the project's ``.gitignore``, unless it is listed already.
 
-    It holds the generated ``APP_KEY``, which the starter kits' ``.gitignore`` does not cover.
+    For the env files that hold secrets and that the starter kits' ``.gitignore`` does not cover.
     """
     gitignore = project_dir / ".gitignore"
-    current = gitignore.read_text() if gitignore.exists() else ""
-    if any(line.strip() in (".env.docker", "/.env.docker") for line in current.splitlines()):
+    content = gitignore.read_text() if gitignore.exists() else ""
+    listed = {line.strip().removeprefix("/") for line in content.splitlines()}
+    missing = [name for name in names if name not in listed]
+    if not missing:
         return
-    separator = "" if not current or current.endswith("\n") else "\n"
-    gitignore.write_text(f"{current}{separator}.env.docker\n")
+    separator = "" if not content or content.endswith("\n") else "\n"
+    gitignore.write_text(content + separator + "".join(f"{name}\n" for name in missing))
 
 
 def _build_env() -> dict[str, str]:
@@ -1297,7 +1301,8 @@ def _build_inertia_project_zip_sync(
         env_docker = _merge_env(kit_env, overrides)
         (project_dir / ".env.docker").write_text(env_docker)
         (project_dir / ".env").write_text(env_docker)  # ready for docker compose
-        _gitignore_env_docker(project_dir)
+        examples = [spec[1] for spec in to_render if spec[1].startswith(".env.") and spec[1].endswith(".example")]
+        _gitignore(project_dir, ".env.docker", *(name.removesuffix(".example") for name in examples))
 
         # ── 8. Zip the project ────────────────────────────────────────────────
         _EXCLUDE_TOPS = {"vendor", "node_modules", ".git"}

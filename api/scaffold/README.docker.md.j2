@@ -60,7 +60,7 @@ docker compose exec app php -v
 | Service | Image | Port |
 |---|---|---|
 | app | php:{{ php_version }}-fpm | — |
-{% if db == 'mysql' %}| db | mysql:8.0 | 3306 |
+{% if db == 'mysql' %}| db | mysql:8.4 | 3306 |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | 5432 |
 {% endif %}| redis | redis:7-alpine | 6379 |
 | nginx | nginx:alpine | {{ app_port }} → 80 |

@@ -155,12 +155,23 @@ def test_the_pipeline_is_valid_yaml_with_nothing_left_unrendered(client, provide
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_the_other_files_do_not_change_with_the_provider(client, provider):
-    shared = {"Dockerfile", "docker-compose.yml", "docker-compose.stage.yml", "docker-compose.prod.yml", ".dockerignore"}
+    shared = {"Dockerfile", "docker-compose.yml", ".dockerignore"}
     base = _get_project(client)
     with_ci = _get_project(client, ci_provider=provider)
 
     for name in shared:
         assert _text(with_ci, name) == _text(base, name), name
+
+
+@pytest.mark.parametrize("provider, example", [("github", "sha-1a2b3c4"), ("gitlab", "1a2b3c4d")])
+@pytest.mark.parametrize("stack", ["docker-compose.stage.yml", "docker-compose.prod.yml"])
+def test_the_stacks_only_run_an_image_that_was_named(client, stack, provider, example):
+    # The image comes from a registry, where a default such as `latest` changes under you.
+    archive = _get_project(client, ci_provider=provider)
+
+    image = yaml.safe_load(_text(archive, stack))["services"]["app"]["image"]
+    assert image == "${APP_IMAGE:-demo}:${IMAGE_TAG:?IMAGE_TAG must be set to a tag that CI pushed, e.g. %s}" % example
+    assert "| `IMAGE_TAG` | yes |" in _text(archive, "README.md")
 
 
 # ── GitHub Actions ───────────────────────────────────────────────────────────

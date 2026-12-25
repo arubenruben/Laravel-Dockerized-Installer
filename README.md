@@ -152,7 +152,7 @@ Every parameter of `/v1/new-inertia` is accepted with the same name, values and 
 | `telescope` | `boolean` | `false` | Install `laravel/telescope` for local debugging, served at `/telescope` in the dev stack. It is a `require-dev` package, so the staging/production image does not contain it and still boots |
 | `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
-| `ci_provider` | `none` \| `github` \| `gitlab` | `none` | Adds a pipeline that builds the `Dockerfile` and pushes the image to the provider's registry, for the staging/production stacks to deploy: `.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io`) or `.gitlab-ci.yml` (GitLab CI, the project's Container Registry). `none` adds no file |
+| `ci_provider` | `none` \| `github` \| `gitlab` | `none` | Adds a pipeline that builds the `Dockerfile` and pushes the image to the provider's registry, for the staging/production stacks to deploy: `.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io`) or `.gitlab-ci.yml` (GitLab CI, the project's Container Registry). The staging and production stacks then require `IMAGE_TAG`, so a deploy always names the image it runs. `none` adds no file |
 
 Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`.
 
@@ -174,6 +174,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
     ├── .dockerignore
     ├── .env                           ← the kit's .env + Docker settings, generated APP_KEY
+    ├── .env.stage.example, .env.prod.example  ← every deploy variable, secrets and settings apart
     ├── .env.docker                    ← backup copy (git-ignored, it holds the APP_KEY)
     ├── .github/workflows/docker-publish.yml   ← only with ci_provider=github
     ├── .gitlab-ci.yml                         ← only with ci_provider=gitlab
@@ -272,6 +273,7 @@ api/
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in
     ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + db (+ redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
+    ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
     ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits
     ├── php-fpm.conf.j2            v2 php-fpm settings
