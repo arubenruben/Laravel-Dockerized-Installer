@@ -2,6 +2,19 @@
 node_modules
 vendor
 public/build
+# Written by the Vite dev server: baked into the image, it would make production
+# pages load their assets from localhost:5173.
+public/hot
+# The dev container's storage link; the production entrypoint creates its own.
+public/storage
 .env
 .env.*
+# The Dockerfile copies .env.example into a throwaway .env so Laravel can boot
+# during `npm run build`, so it must stay in the build context.
+!.env.example
 storage/logs/*.log
+database/*.sqlite*
+# Uploads live on a volume in staging/production. Never bake a developer's local
+# uploads into the image.
+storage/app/private
+storage/app/public

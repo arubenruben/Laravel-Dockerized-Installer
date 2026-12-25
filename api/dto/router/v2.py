@@ -224,7 +224,8 @@ async def new_inertia(
     - ``docker/php/app.ini`` – PHP ``upload_max_filesize`` / ``post_max_size`` (from
       ``max_upload_mb``) and ``memory_limit``, installed as ``conf.d/zz-app.ini``
     - ``.dockerignore`` – excludes ``.git``, ``node_modules``, ``vendor``, ``public/build``,
-      ``.env*``, and log files from the build context
+      ``.env*`` (except ``.env.example``, which the build reads), log files, dev-server files,
+      SQLite databases and local uploads from the build context
     - ``.env`` / ``.env.docker`` – pre-filled environment variables including a generated ``APP_KEY``
       and the ``locale`` as ``APP_LOCALE`` / ``APP_FALLBACK_LOCALE``
     - ``.github/workflows/docker-publish.yml`` (``ci_provider=github``) or ``.gitlab-ci.yml``
