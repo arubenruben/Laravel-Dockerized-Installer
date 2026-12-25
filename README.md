@@ -18,7 +18,7 @@ Every endpoint runs entirely on the server — the returned zip only requires `d
 
 - Python ≥ 3.11
 - Docker + Docker Compose
-- **PHP ≥ 8.2 + Composer** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
+- **PHP ≥ 8.4 + Composer** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
 - **Node.js ≥ 20 + npm** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
 
 > When running the API via its `Dockerfile`, PHP, Composer, Node.js, and the Laravel
@@ -89,7 +89,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`), 8.3 or later. See [Security](#security) for the minimum versions |
+| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | `8080` | Host port mapped to the Laravel app container |
 | `db` | `mysql` \| `postgres` \| `sqlite` | `mysql` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
@@ -251,16 +251,14 @@ On 21 October 2026 PHP published two unauthenticated remote code executions, CVE
 
 | Branch | First fixed release |
 |---|---|
-| 8.2 (`/v1/release` only) | `8.2.35` |
-| 8.3 | `8.3.36` |
 | 8.4 | `8.4.27` |
 | 8.5 | `8.5.12` |
 
-Older patch releases, and branches below 8.2, which never got the fix, are rejected with a `422`. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
+Older patch releases, and branches below 8.4, are rejected with a `422` on every endpoint. PHP 8.3 has a fixed release too, but the starter kits' dependencies need PHP 8.4 or later. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
 
 **Projects generated before this change** should set a fixed release in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service (`php:8.4.27-fpm-alpine`, `php:8.4.27-cli-alpine`), then rebuild with `docker compose build --pull` and redeploy: an image built before the fix stays vulnerable until it is replaced.
 
-The API image is rebuilt without cache every week, and its build fails if Debian's PHP is older than the fixed release.
+The API image is never rebuilt on a schedule. To bring in Debian's PHP security updates, run the workflow that publishes the image by hand, from the repository's *Actions* tab: it builds without cache, and fails if Debian's PHP is older than the fixed release.
 
 ---
 
