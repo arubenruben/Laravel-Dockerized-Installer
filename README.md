@@ -278,7 +278,7 @@ cd api && GENERATION_RATE_LIMIT=0 uvicorn main:app --port 8000
 sh tests/smoke.sh http://localhost:8000 'starter_kit=vue&db=sqlite&queue=sync'   # in another terminal
 ```
 
-GitHub Actions runs the tests on every pull request and before it publishes an image or updates the Hugging Face Space. The smoke test runs every night and on pull requests that change the templates or the generator.
+GitHub Actions runs the tests on every pull request and before it publishes an image or updates the Hugging Face Space. The smoke test runs on pull requests that change the templates or the generator. Run it by hand from the *Actions* tab to see whether a change in the starter kits broke something.
 
 ---
 

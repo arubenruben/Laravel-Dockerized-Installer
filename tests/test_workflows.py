@@ -44,10 +44,15 @@ def test_every_pull_request_runs_the_tests_once():
     assert publish["pull_request"]["branches"] == tests["pull_request"]["branches-ignore"]
 
 
-def test_the_smoke_test_runs_nightly_and_when_the_templates_change():
+def test_no_workflow_runs_on_a_schedule():
+    for path in WORKFLOWS.glob("*.yml"):
+        assert "schedule" not in _workflow(path.name)["on"], path.name
+
+
+def test_the_smoke_test_runs_when_the_templates_change_and_by_hand():
     smoke = _workflow("smoke.yml")
 
-    assert smoke["on"]["schedule"][0]["cron"]
+    assert "workflow_dispatch" in smoke["on"]
     assert {"api/scaffold/**", "api/services/installer_service.py", "api/Dockerfile"} <= set(smoke["on"]["pull_request"]["paths"])
     for path in smoke["on"]["pull_request"]["paths"]:
         assert (REPO / path.removesuffix("/**")).exists(), path

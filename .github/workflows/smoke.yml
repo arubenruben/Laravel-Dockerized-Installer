@@ -10,8 +10,7 @@ on:
       - "api/scaffold/**"
       - "api/services/installer_service.py"
       - "tests/smoke.sh"
-  schedule:
-    - cron: "41 3 * * *"
+  # Run by hand to see whether a change in the starter kits broke the generator.
   workflow_dispatch:
 
 permissions:
