@@ -43,7 +43,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
 {% if ci_provider == 'github' %}| `.github/workflows/docker-publish.yml` | GitHub Actions workflow: builds the `Dockerfile` and pushes the image to `ghcr.io/<owner>/<repo>` (tags: [CI pipeline](#ci-pipeline)) |
-{% elif ci_provider == 'gitlab' %}| `.gitlab-ci.yml` | GitLab CI pipeline: builds the `Dockerfile` with Docker-in-Docker and pushes the image to the project's Container Registry (tags: [CI pipeline](#ci-pipeline)) |
+{% elif ci_provider == 'gitlab' %}| `.gitlab-ci.yml` | GitLab CI pipeline: builds the `Dockerfile` {{ 'with Docker-in-Docker' if gitlab_runner == 'dind' else 'on the runner\'s Docker daemon' }} and pushes the image to the project's Container Registry (tags: [CI pipeline](#ci-pipeline)) |
 {% endif %}
 ## Project configuration
 
@@ -345,6 +345,7 @@ If the package is private, run `docker login ghcr.io` on the deploy host first, 
 {% elif ci_provider == 'gitlab' %}
 ## CI pipeline
 
+{% if gitlab_runner == 'dind' -%}
 `.gitlab-ci.yml` builds the production `Dockerfile` with Docker-in-Docker (`docker:27-cli` and a `docker:27-dind` service, so the runner must allow privileged containers) and pushes the image to the project's Container Registry, `$CI_REGISTRY_IMAGE` (`<registry>/<group>/<project>`). Every branch and tag pipeline publishes it.
 
 | Pipeline | Tags pushed |
@@ -352,6 +353,38 @@ If the package is private, run `docker login ghcr.io` on the deploy host first, 
 | Default branch | `<short sha>` and `latest` |
 | Any other branch | `<short sha>` and the branch slug (`CI_COMMIT_REF_SLUG`) |
 | Git tag | `<short sha>`, the tag name (`v1.2.3`) and `stable` |
+{%- else -%}
+`.gitlab-ci.yml` builds the production `Dockerfile` on the Docker daemon of the runner's host and pushes the image to the project's Container Registry, `$CI_REGISTRY_IMAGE` (`<registry>/<group>/<project>`). It runs on the default branch, `develop` and git tags only, so a broken `Dockerfile` shows up after the merge.
+
+| Pipeline | Tags pushed |
+|---|---|
+| Default branch | `<short sha>` and `latest` |
+| `develop` | `<short sha>` and `develop` |
+| Git tag | `<short sha>`, the tag name (`v1.2.3`) and `stable` |
+
+### The runners
+
+**Never give a runner the socket of the daemon that runs production.** Whoever has a Docker socket controls that daemon: a job could read the secrets of every container with `docker inspect`, or stop them. Use a daemon that only CI uses. If it shares a host with anything else, make it a [rootless daemon](https://docs.docker.com/engine/security/rootless/) of a dedicated user, so that root in a job is only that user on the host.
+
+Register two runners:
+
+1. A **general runner**, without the socket, for every other job, such as lint and tests. Those jobs run code from third-party packages.
+2. A **build runner**, for the build jobs only: *protected*, with the tag `docker-build` and *Run untagged jobs* off. In its `config.toml`:
+
+   ```toml
+   [runners.docker]
+     privileged = false
+     volumes = ["/var/run/docker.sock:/var/run/docker.sock", "/cache"]
+   ```
+
+   With a rootless daemon, use its socket instead: `host = "unix:///run/user/<uid>/docker.sock"`, and `/run/user/<uid>/docker.sock:/var/run/docker.sock` as the volume.
+
+A protected runner only takes jobs of protected branches and tags, so protect the default branch, `develop` and your version tags (`v*`) under *Settings > Repository*. The jobs of an unprotected one stay pending. To use another runner tag, change `DOCKER_BUILD_RUNNER_TAG` in `.gitlab-ci.yml`.
+
+If the daemon shares a host, limit its memory and CPU, so that a build cannot starve the other services; for a rootless daemon, on the systemd slice of its user. Images and build cache pile up there, so schedule `docker image prune -af --filter until=168h` and `docker builder prune -f --filter until=168h` for that daemon.
+
+### Deploying an image
+{%- endif %}
 
 Deploy a pushed tag with the stack of your choice (`docker-compose.stage.yml` works the same way):
 

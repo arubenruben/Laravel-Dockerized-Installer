@@ -152,10 +152,21 @@ async def new_inertia(
             "provider's container registry, so the staging/production stacks can deploy it "
             "(`APP_IMAGE` / `IMAGE_TAG`, then `pull` and `up -d --no-build`). `github` adds "
             "`.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io/<owner>/<repo>`); "
-            "`gitlab` adds `.gitlab-ci.yml` (Docker-in-Docker, the project's GitLab Container "
-            "Registry). Both tag the image with the short commit SHA, `latest` on the default "
+            "`gitlab` adds `.gitlab-ci.yml` (the project's GitLab Container Registry; see "
+            "`gitlab_runner`). Both tag the image with the short commit SHA, `latest` on the default "
             "branch, and `stable` on version tags; the generated README lists the full scheme. "
             "`none` (the default) adds no file."
+        ),
+    ),
+    gitlab_runner: Literal["dind", "docker-socket"] = Query(
+        default="dind",
+        description=(
+            "How the runner of the GitLab pipeline builds images. `dind` (the default) uses "
+            "Docker-in-Docker and needs a runner that allows privileged containers, such as "
+            "GitLab.com's. `docker-socket` is for self-hosted runners that give jobs the host's "
+            "Docker socket instead: the build job asks for a runner tagged `docker-build` and runs "
+            "only on the default branch, `develop` and tags. Requires `ci_provider=gitlab`; any "
+            "other `ci_provider` is rejected with a `422`."
         ),
     ),
     max_upload_mb: int = Query(
@@ -285,12 +296,16 @@ async def new_inertia(
     if horizon and queue != "redis":
         raise HTTPException(status_code=422, detail="horizon=true requires queue=redis.")
 
+    if gitlab_runner != "dind" and ci_provider != "gitlab":
+        raise HTTPException(status_code=422, detail=f"gitlab_runner={gitlab_runner} requires ci_provider=gitlab.")
+
     template_context = {
         "php_version": php_version,
         "app_port": str(app_port),
         "locale": locale,
         "proxy_network": proxy_network,
         "ci_provider": ci_provider,
+        "gitlab_runner": gitlab_runner,
         "max_upload_mb": max_upload_mb,
         # Headroom for the other form fields and multipart framing around the file.
         "post_max_mb": max_upload_mb + 2,

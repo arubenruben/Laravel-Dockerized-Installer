@@ -1,3 +1,67 @@
+{% if gitlab_runner == 'docker-socket' -%}
+# Builds the production Dockerfile on the Docker daemon of the runner's host and pushes the
+# image to this project's GitLab Container Registry ($CI_REGISTRY_IMAGE, i.e.
+# <registry>/<group>/<project>).
+#
+# Needs a runner that gives its jobs that daemon's socket: protected, with the tag in
+# DOCKER_BUILD_RUNNER_TAG below, and on a daemon that only CI uses. The README explains why
+# and how to set it up. Jobs that install or run other people's code (lint, tests) must not
+# have that tag: whoever has the socket controls the daemon.
+#
+# A protected runner only takes protected refs, so only these publish the image. Tags:
+#   <short sha>             every pipeline
+#   latest                  the default branch
+#   develop                 the develop branch
+#   <tag name>, stable      git tags
+#
+# Deploy a pushed tag with the staging/production stacks (use docker-compose.stage.yml
+# for staging). Keep both variables set for every command that starts containers:
+#   APP_IMAGE=<registry>/<group>/<project> IMAGE_TAG=<tag> docker compose -f docker-compose.prod.yml pull
+#   APP_IMAGE=<registry>/<group>/<project> IMAGE_TAG=<tag> docker compose -f docker-compose.prod.yml up -d --no-build
+# The host needs `docker login <registry>` (a deploy token with read_registry) if the
+# project is private.
+variables:
+  # Tag of the runner that has the Docker socket.
+  DOCKER_BUILD_RUNNER_TAG: docker-build
+
+stages:
+  - build
+
+# Don't start containers here (docker run, docker compose up): they would belong to the
+# host's daemon, outside the limits of the job, and keep running after it.
+.docker_build:
+  stage: build
+  image: docker:27-cli
+  tags: ["$DOCKER_BUILD_RUNNER_TAG"]
+  variables:
+    IMAGE_NAME: $CI_REGISTRY_IMAGE
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+
+# Only the commit's own tag exists on the daemon. Every pipeline shares it, so with a local
+# `latest` two of them could push each other's image. The other tags are added in the
+# registry, to the image that was just pushed. `--pull` because this daemon keeps its base
+# images: without it, their security updates would never arrive.
+{% for job, condition, tags in [
+    ("default-branch", "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", ["latest"]),
+    ("develop", '$CI_COMMIT_BRANCH == "develop" && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH', ["develop"]),
+    ("tag", "$CI_COMMIT_TAG", ["$CI_COMMIT_TAG", "stable"]),
+] -%}
+build:{{ job }}:
+  extends: .docker_build
+  rules:
+    - if: '{{ condition }}'
+  script:
+    - docker build --pull -f Dockerfile -t "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA" .
+    - docker push "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+{%- for tag in tags %}
+    - docker buildx imagetools create -t "$IMAGE_NAME:{{ tag }}" "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
+{%- endfor %}
+{%- if not loop.last %}
+
+{% endif %}
+{%- endfor %}
+{% else -%}
 # Builds the production Dockerfile with Docker-in-Docker and pushes the image to this
 # project's GitLab Container Registry ($CI_REGISTRY_IMAGE, i.e. <registry>/<group>/<project>).
 # The runner must allow privileged containers, which the docker:27-dind service needs.
@@ -58,3 +122,4 @@ build:tag:
     - docker push "$IMAGE_NAME:$CI_COMMIT_SHORT_SHA"
     - docker push "$IMAGE_NAME:$CI_COMMIT_TAG"
     - docker push "$IMAGE_NAME:stable"
+{% endif -%}
