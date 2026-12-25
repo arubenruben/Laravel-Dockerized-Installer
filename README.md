@@ -169,6 +169,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     ├── docker/
     │   ├── nginx.conf                 ← vhost: upload limit, FastCGI header buffers
     │   ├── php/app.ini                ← upload limits, memory_limit, request-parsing limits
+    │   ├── php/fpm.conf               ← php-fpm settings
     │   ├── dev.entrypoint.sh          ← dev: composer install, migrate, wait for Vite
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
     ├── .dockerignore
@@ -273,6 +274,7 @@ api/
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
     ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits
+    ├── php-fpm.conf.j2            v2 php-fpm settings
     ├── dev.entrypoint.sh.j2       v2 dev entrypoint
     ├── prod.entrypoint.sh.j2      v2 staging/production entrypoint (web and worker modes)
     ├── dockerignore.j2            v2 .dockerignore

@@ -69,6 +69,12 @@ x-service-defaults: &service-defaults
   # root and only ever drop privileges.
   security_opt:
     - no-new-privileges:true
+  # Docker's default keeps every line forever. This caps each container at 5 files of 10 MB.
+  logging:
+    driver: json-file
+    options:
+      max-size: ${CONTAINER_LOG_MAX_SIZE:-10m}
+      max-file: "${CONTAINER_LOG_MAX_FILES:-5}"
 
 x-app-environment: &app-environment
   APP_NAME: {{ app_name_default | yaml_quote }}
@@ -80,6 +86,9 @@ x-app-environment: &app-environment
   # Whose X-Forwarded-* headers the app believes. Empty means the private ranges in
   # config/trustedproxy.php; set it if the proxy connects from a public address.
   TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+  # Laravel logs to the container's output, not to a file inside the container.
+  LOG_CHANNEL: ${LOG_CHANNEL:-stderr}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
   # Browsers send the session cookie over https only. `false` is for a deploy that is
   # reached over plain http: there, nobody could log in.
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}

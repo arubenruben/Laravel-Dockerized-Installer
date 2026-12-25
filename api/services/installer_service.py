@@ -61,6 +61,7 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
     ),
     ("nginx.conf.j2", "docker/nginx.conf"),
     ("php.ini.j2", "docker/php/app.ini"),
+    ("php-fpm.conf.j2", "docker/php/fpm.conf"),
     ("dev.entrypoint.sh.j2", "docker/dev.entrypoint.sh"),
     ("prod.entrypoint.sh.j2", "docker/prod.entrypoint.sh"),
     ("dockerignore.j2", ".dockerignore"),
