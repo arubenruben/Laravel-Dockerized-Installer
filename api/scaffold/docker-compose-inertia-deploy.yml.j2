@@ -1,8 +1,9 @@
+{% set background = (['worker'] if queue != 'sync' else []) + (['scheduler'] if scheduler else []) -%}
 # Laravel + Inertia.js ({{ starter_kit | replace('-', ' ') | title }}) — {{ deploy_env }} stack
 # Runs the image built by `docker build .` (php-fpm + nginx, assets pre-built).
 # No source bind mount, no Vite sidecar. The image contains no .env (.dockerignore
 # excludes it), so every runtime setting comes from the x-app-environment block
-# below, which `app`{% if queue != 'sync' %} and `worker` share{% else %} uses{% endif %}.
+# below, which {% if background %}`app`{{ ',' if background | length > 1 else ' and' }} `{{ background | join('` and `') }}` share{% else %}`app` uses{% endif %}.
 #
 # Deploying — either build the image on this host:
 #   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --build
@@ -46,7 +47,7 @@
 # {% if horizon %}longest job timeout (60s by default in config/horizon.php){% else %}60s default job timeout{% endif %}, or deploys will kill jobs mid-run.
 {% endif -%}
 #
-{% set limit_prefixes = ['APP_'] + (['WORKER_'] if queue != 'sync' else []) + (['DB_'] if db != 'sqlite' else []) + (['REDIS_'] if queue == 'redis' else []) -%}
+{% set limit_prefixes = ['APP_'] + (['WORKER_'] if queue != 'sync' else []) + (['SCHEDULER_'] if scheduler else []) + (['DB_'] if db != 'sqlite' else []) + (['REDIS_'] if queue == 'redis' else []) -%}
 # Every service has CPU and memory limits and reservations (`deploy.resources`), so a
 # runaway process or a memory leak can't starve the database and everything else on the
 # host. Each value is overridable per service with <PREFIX>CPU_LIMIT, <PREFIX>MEM_LIMIT,
@@ -93,6 +94,10 @@ x-app-environment: &app-environment
   DB_CONNECTION: sqlite
   DB_DATABASE: /var/www/html/database/data/database.sqlite
 {% endif %}
+{% if scheduler and queue != 'sync' %}
+  # How long the scheduler keeps failed jobs and finished batches (config/retention.php).
+  FAILED_JOBS_RETENTION_DAYS: ${FAILED_JOBS_RETENTION_DAYS:-30}
+{% endif %}
   QUEUE_CONNECTION: {{ queue }}
 {% if queue != 'sync' %}
   # Seconds until a job that has not finished is handed to another worker. Keep it above
@@ -114,10 +119,41 @@ x-app-environment: &app-environment
   MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-hello@example.com}
   MAIL_FROM_NAME: {{ ('${MAIL_FROM_NAME:-' ~ app_name_default ~ '}') | yaml_quote }}
 
+{% if background %}
+# What {{ background | join(' and ') }} {{ 'have' if background | length > 1 else 'has' }} in common.
+x-background-service: &background-service
+  <<: *app-image
+  # Built or pulled by `app`; never build it or pull it separately. Pulling it too
+  # would race `app`, and a second build of the same image can crash BuildKit.
+  pull_policy: never
+  restart: unless-stopped
+  # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
+  # minimal PID 1 that forwards the signal and reaps child processes.
+  init: true
+  stop_signal: SIGTERM
+  # The `command` of each service goes through the entrypoint, which prepares storage
+  # like `app` does, then runs the command as www-data, not root.
+  depends_on:
+    # A healthy app means migrations have run.
+    app:
+      condition: service_healthy
+{% if queue == 'redis' %}
+    redis:
+      condition: service_healthy
+{% endif %}
+  environment:
+    <<: *app-environment
+  volumes:
+    - storage_data:/var/www/html/storage/app
+{% if db == 'sqlite' %}
+    - sqlite_data:/var/www/html/database/data
+{% endif %}
+
+{% endif %}
 services:
   app:
-{% if queue != 'sync' %}
-    # The only service that builds; `worker` reuses the image this one built or pulled.
+{% if background %}
+    # The only service that builds; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the image this one built or pulled.
 {% endif %}
     <<: *app-image
     build: .
@@ -127,7 +163,7 @@ services:
     # container at http://{{ app_slug }}-{{ env_suffix }}:80, the alias below. Not at `app`: Compose registers
     # the service name on the shared network too, so there it matches every project's `app`.
     # Listing `networks` replaces the implicit default network, so `default` is joined
-    # explicitly (the database, Redis and the worker are reached through it).
+    # explicitly (the database and Redis are reached through it).
     networks:
       default:
       proxy:
@@ -172,17 +208,7 @@ services:
 
 {% if queue != 'sync' %}
   worker:
-    <<: *app-image
-    # Built or pulled by `app` above; never build it or pull it separately. Pulling
-    # it too would race `app`, and a second build of the same image can crash BuildKit.
-    pull_policy: never
-    restart: unless-stopped
-    # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
-    # minimal PID 1 that forwards the signal and reaps child processes.
-    init: true
-    stop_signal: SIGTERM
-    # Arguments to the entrypoint select its worker mode: it prepares storage like
-    # `app` does, then runs the command as www-data, not root.
+    <<: *background-service
     command:
       - sh
       - docker/prod.entrypoint.sh
@@ -210,21 +236,6 @@ services:
       - --memory=${WORKER_MEMORY:-128}
 {% endif %}
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-90s}
-    depends_on:
-      # A healthy app means migrations have run.
-      app:
-        condition: service_healthy
-{% if queue == 'redis' %}
-      redis:
-        condition: service_healthy
-{% endif %}
-    environment:
-      <<: *app-environment
-    volumes:
-      - storage_data:/var/www/html/storage/app
-{% if db == 'sqlite' %}
-      - sqlite_data:/var/www/html/database/data
-{% endif %}
     deploy:
 {% if not horizon %}
       # How many workers run side by side.
@@ -237,6 +248,28 @@ services:
         reservations:
           cpus: "${WORKER_CPU_RESERVATION:-0.25}"
           memory: ${WORKER_MEM_RESERVATION:-256M}
+{% endif %}
+
+{% if scheduler %}
+  # Runs the tasks scheduled in routes/console.php. Never run more than one.
+  scheduler:
+    <<: *background-service
+    command:
+      - sh
+      - docker/prod.entrypoint.sh
+      - php
+      - artisan
+      - schedule:work
+    # On SIGTERM it stops scheduling and waits for the tasks that are running.
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${SCHEDULER_CPU_LIMIT:-0.5}"
+          memory: ${SCHEDULER_MEM_LIMIT:-256M}
+        reservations:
+          cpus: "${SCHEDULER_CPU_RESERVATION:-0.1}"
+          memory: ${SCHEDULER_MEM_RESERVATION:-128M}
 {% endif %}
 
 {% if db == 'mysql' %}
@@ -319,15 +352,15 @@ services:
 # so the two stacks never share one.
 volumes:
   # Uploads and other files under storage/app. Survives `down` / `up` (but not `down -v`).
-{% if queue != 'sync' %}
-  # Shared by `app` and `worker`: files written by web requests are read by queued jobs.
+{% if background %}
+  # Shared by every service that runs the app: files written by web requests are read by background work.
 {% endif %}
   storage_data:
 {% if db == 'sqlite' %}
   # The SQLite file. A subdirectory of database/, so it doesn't hide database/migrations.
-{% if queue != 'sync' %}
-  # Shared by `app` and `worker`: with one file per container, the worker would see an
-  # empty database.
+{% if background %}
+  # Shared by every service that runs the app: with one file per container, the others
+  # would see an empty database.
 {% endif %}
   sqlite_data:
 {% else %}

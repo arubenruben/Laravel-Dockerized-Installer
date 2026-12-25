@@ -304,7 +304,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         if "build" in service:
             assert dockerfile.startswith("FROM php:8.3-fpm-alpine\n")
             assert "php:8.3-fpm-alpine" in image
-        elif name == "worker":
+        elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
         elif name == "vite":
             assert image.startswith(f"{service['image']},") and service["image"] == "php:8.3-cli-alpine"
@@ -323,7 +323,7 @@ def test_the_readme_no_longer_claims_a_node_image_or_an_unconditional_redis(clie
 
 # ── The variable table matches the staging/production stacks ──────────────────
 
-LIMIT_VARIABLE = re.compile(r"(APP|WORKER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
+LIMIT_VARIABLE = re.compile(r"(APP|WORKER|SCHEDULER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
 
 
 def _placeholders(compose_text: str) -> tuple[set[str], set[str]]:

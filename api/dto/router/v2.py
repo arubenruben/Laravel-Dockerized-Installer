@@ -194,6 +194,15 @@ async def new_inertia(
             "strictly in order. No effect with `queue=sync`."
         ),
     ),
+    scheduler: bool = Query(
+        default=True,
+        description=(
+            "Add a `scheduler` service to every stack that runs the tasks in `routes/console.php` "
+            "(`php artisan schedule:work`), and schedule housekeeping there: pruning failed jobs and "
+            "Telescope entries, `model:prune` and Horizon's metrics, as the other options require. "
+            "Without it nothing scheduled ever runs."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -280,6 +289,7 @@ async def new_inertia(
         "queue": queue,
         "horizon": horizon,
         "worker_queues": worker_queues,
+        "scheduler": scheduler,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,
