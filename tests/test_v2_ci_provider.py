@@ -41,6 +41,11 @@ STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 

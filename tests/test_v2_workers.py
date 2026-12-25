@@ -99,6 +99,7 @@ def test_plain_workers_scale_with_a_variable_and_horizon_does_not(client, stack)
 def test_compose_accepts_several_workers(client, tmp_path):
     (tmp_path / "docker-compose.prod.yml").write_text(_files(client, queue="database")["docker-compose.prod.yml"])
     env = {**os.environ, "APP_KEY": "base64:x", "APP_URL": "https://a.example", "QUEUE_WORKERS": "3"}
+    env |= dict.fromkeys(["MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS"], "x")
     result = subprocess.run(
         ["docker", "compose", "-f", "docker-compose.prod.yml", "config", "--format", "json"],
         cwd=tmp_path, env=env, capture_output=True, text=True,

@@ -207,7 +207,7 @@ The image contains no `.env` (`.dockerignore` excludes it) and these stacks moun
 1. the shell environment of the `docker compose` command;
 2. an env file: the one given with `--env-file <path>`, otherwise a file named exactly `.env` next to the Compose file. `--env-file` replaces the default `.env`; it does not add to it.
 
-A file with any other name (`.env.docker`, `.env.prod`, …) is **silently ignored** unless you pass it with `--env-file`: its variables then resolve to their defaults or, for the required ones, to an error. Without `--env-file`, the `.env` generated for development in the project directory is read as well, and its dev values (`APP_URL=http://localhost:{{ app_port }}`{% if db != 'sqlite' %}, `DB_PASSWORD=secret`{% endif %}, the development `APP_KEY`) satisfy the required-variable checks for those variables, so forgetting one of them does not stop the deploy: it runs with the dev value. Staging and production are separate environments, so give each its own secrets in its own file and pass it explicitly:
+A file with any other name (`.env.docker`, `.env.prod`, …) is **silently ignored** unless you pass it with `--env-file`: its variables then resolve to their defaults or, for the required ones, to an error. Without `--env-file`, the `.env` generated for development in the project directory is read as well, and its dev values (`APP_URL=http://localhost:{{ app_port }}`{% if db != 'sqlite' %}, `DB_PASSWORD=secret`{% endif %}, `MAIL_MAILER=log`, the development `APP_KEY`) satisfy the required-variable checks for those variables, so forgetting one of them does not stop the deploy: it runs with the dev value. Staging and production are separate environments, so give each its own secrets in its own file and pass it explicitly:
 
 ```bash
 # start from the list of variables, then fill in the required ones (git ignores .env.prod and .env.stage)
@@ -228,7 +228,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
 | `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
 | `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
-| `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
+| `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` (staging: `debug`) | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
@@ -237,7 +237,9 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
-| `MAIL_MAILER`, `MAIL_SCHEME`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | no | `MAIL_MAILER=log`, `MAIL_HOST=127.0.0.1`, `MAIL_PORT=2525`, `MAIL_FROM_ADDRESS=hello@example.com` | Outgoing mail. It goes to the log until you set `MAIL_MAILER` and the matching `MAIL_*` credentials |
+| `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` | production | staging: `127.0.0.1`, `2525`, none, none, `hello@example.com` | The mail server, the account there and the sender; see [Email](#email) |
+| `MAIL_MAILER` | no | `smtp` (production), `log` (staging) | How the app sends email |
+| `MAIL_SCHEME`, `MAIL_FROM_NAME` | no | chosen by the port, the app's name | See [Email](#email) |
 {% if ci_provider == 'none' %}| `APP_IMAGE`, `IMAGE_TAG` | no | `{{ app_slug }}`, `latest` | Repository and tag of the image the stack runs; see [Deploying](#deploying) |
 {% else %}| `IMAGE_TAG` | yes | — | Tag of the image the stack runs, such as `{{ 'sha-1a2b3c4' if ci_provider == 'github' else '1a2b3c4d' }}`; see [Deploying](#deploying) |
 | `APP_IMAGE` | no | `{{ app_slug }}` | Repository of the image: the one that CI pushes to |
@@ -248,6 +250,12 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
 
 Everything that is not required has a default. `.env.prod.example` and `.env.stage.example` list all these variables, with the secrets apart from the settings: use them as the checklist for the stack's environment variables in Portainer, or as the start of an env file. Keep the filled-in file on the deploy host or in your secret store, not in the repository.
+
+### Email
+
+The app emails password-reset links and, depending on its options, verification links and codes. Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
+
+Staging writes emails to the log instead, at level `debug`: read them with `docker compose -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
 
 ### Deploying
 

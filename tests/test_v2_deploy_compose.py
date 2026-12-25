@@ -41,6 +41,11 @@ REQUIRED = {
     "DB_PASSWORD": "db-secret",
     "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 PROJECT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")  # what Compose accepts
@@ -112,25 +117,37 @@ def test_entries_without_extra_context_still_render(client):
     assert any(name.endswith("/docker/nginx.conf") for name in names)
 
 
-def test_the_two_stacks_differ_only_in_environment_and_name_suffixes(client):
+def _without_mail(environment: dict) -> dict:
+    """Staging logs its emails, production sends them: MAIL_* and the log level differ on purpose."""
+    return {key: value for key, value in environment.items() if key != "LOG_LEVEL" and not key.startswith("MAIL_")}
+
+
+def test_the_two_stacks_differ_only_in_environment_mail_and_name_suffixes(client):
     archive = _get_project(client, db="mysql", queue="redis", horizon="false")
     stage = _text(archive, "docker-compose.stage.yml")
-    prod = _text(archive, "docker-compose.prod.yml")
-
     # `staging` first, since `stage` is a prefix of it; 8001 is the staging default port.
-    assert stage.replace("staging", "production").replace("stage", "prod").replace("8001", "8000") == prod
+    stage = yaml.safe_load(stage.replace("staging", "production").replace("stage", "prod").replace("8001", "8000"))
+    prod = _compose(archive, "docker-compose.prod.yml")
+
+    for stack in (stage, prod):
+        stack["x-app-environment"] = _without_mail(stack["x-app-environment"])
+        for service in stack["services"].values():
+            service["environment"] = _without_mail(service["environment"])
+        stack["x-background-service"]["environment"] = _without_mail(stack["x-background-service"]["environment"])
+    assert stage == prod
 
 
 @pytest.mark.parametrize("db", DBS)
 @pytest.mark.parametrize("queue", QUEUES)
-def test_app_env_is_the_only_environment_difference(client, db, queue):
+def test_app_env_is_the_only_other_environment_difference(client, db, queue):
     archive = _get_project(client, db=db, queue=queue)
     stage = _compose(archive, "docker-compose.stage.yml")["x-app-environment"]
     prod = _compose(archive, "docker-compose.prod.yml")["x-app-environment"]
 
     assert stage.pop("APP_ENV") == "staging"
     assert prod.pop("APP_ENV") == "production"
-    assert stage == prod
+    assert _without_mail(stage) == _without_mail(prod)
+    assert stage.keys() == prod.keys()
 
 
 # ── Separate Compose projects ────────────────────────────────────────────────
