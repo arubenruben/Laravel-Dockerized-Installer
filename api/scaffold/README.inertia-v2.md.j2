@@ -162,7 +162,8 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
-| `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Used for links built outside a request (queued mail, console commands); an `https://` URL also makes the app generate `https://` URLs |
+| `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
+| `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 | `DB_ROOT_PASSWORD` | yes | — | Password of the MySQL `root` user |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
@@ -281,7 +282,11 @@ The stacks serve plain HTTP and do not terminate TLS: a TLS-terminating reverse 
 
 Staging and production can join the network at the same time, because their aliases differ.
 
-Have the proxy send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` (most do by default). The app trusts them (`trustProxies` in `bootstrap/app.php`), so it builds `https://` URLs and sees the real client IP. It trusts them from any sender, so only attach containers you trust to this network. Set `APP_URL` to the public `https://` URL of each environment.
+Have the proxy send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` (most do by default). The app trusts them (`trustProxies` in `bootstrap/app.php`), so it sees the real client IP and scheme. It believes them only from the addresses in `config/trustedproxy.php`, which by default are the private and loopback ranges: that covers the proxy on this network, but also every other container on it, so only attach containers you trust. If your proxy connects from a public address, or to accept only the proxy's own address, set `TRUSTED_PROXIES` to a comma-separated list of addresses or CIDR ranges. Do not set it to `*`: any client could then choose the IP address the app sees, and get around per-IP rate limits such as the login throttle.
+
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
+
+Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 To check the wiring from another container on the network (the `/up` health route answers `200`):
 
@@ -289,7 +294,13 @@ To check the wiring from another container on the network (the `/up` health rout
 docker run --rm --network {{ proxy_network }} curlimages/curl -sSf -o /dev/null -w '%{http_code}\n' http://{{ app_slug }}-prod/up
 ```
 {%- else %}
-The stacks serve plain HTTP and do not terminate TLS. For anything beyond a trial, put a TLS-terminating reverse proxy (Traefik, Caddy, nginx, …) in front of the published port (`APP_PORT`) and point your domain at the proxy. Have it send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For`: the app trusts them (`trustProxies` in `bootstrap/app.php`), so it builds `https://` URLs and sees the real client IP. It trusts them from any sender, so do not expose the port to untrusted clients directly. Set `APP_URL` to the public `https://` URL of each environment.
+The stacks serve plain HTTP and do not terminate TLS. For anything beyond a trial, put a TLS-terminating reverse proxy (Traefik, Caddy, nginx, …) in front of the published port (`APP_PORT`) and point your domain at the proxy. Have it send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For`: the app trusts them (`trustProxies` in `bootstrap/app.php`), so it sees the real client IP and scheme. It believes them only from the addresses in `config/trustedproxy.php`, which by default are the private and loopback ranges: that covers a proxy on the same host, which reaches the published port through the Docker bridge gateway. If your proxy connects from a public address, or to accept only the proxy's own address, set `TRUSTED_PROXIES` to a comma-separated list of addresses or CIDR ranges. Do not set it to `*`: any client could then choose the IP address the app sees, and get around per-IP rate limits such as the login throttle.
+
+Some Docker setups (Docker Desktop, or the userland proxy) make every connection to a published port come from that gateway, so do not expose the port to untrusted clients directly.
+
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
+
+Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 If the proxy runs in Docker on the same host, you can skip the published port: regenerate the project with `proxy_network=<name>` (an existing Docker network the proxy is attached to) and `app` joins that network under the alias `{{ app_slug }}-stage` / `{{ app_slug }}-prod` instead.
 {%- endif %}
