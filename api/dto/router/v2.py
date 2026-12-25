@@ -12,7 +12,6 @@ from services.installer_service import (
 )
 from services.php_versions import (
     DEFAULT_PHP_VERSION,
-    INERTIA_MINIMUM_PHP_BRANCH,
     PHP_VERSION_DESCRIPTION,
     PHP_VERSION_PATTERN,
     php_version_error,
@@ -241,7 +240,7 @@ async def new_inertia(
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the dev containers start.
     """
-    if error := php_version_error(php_version, minimum_branch=INERTIA_MINIMUM_PHP_BRANCH):
+    if error := php_version_error(php_version):
         raise HTTPException(status_code=422, detail=error)
 
     unknown = [f for f in auth_features if f not in AUTH_FEATURE_KEYS]
