@@ -133,6 +133,17 @@ Dashboard: [`http://localhost:{{ app_port }}/horizon`](http://localhost:{{ app_p
 Outside the `local` environment (staging, production) the dashboard is only reachable by users allowed by the `viewHorizon` gate in `app/Providers/HorizonServiceProvider.php`. It ships with an empty list of allowed emails, so add yours there before deploying.
 
 If a job can run longer than 60 s, raise `timeout` for its supervisor in `config/horizon.php` (keeping `retry_after` in `config/queue.php` above it) **and** raise `WORKER_STOP_GRACE_PERIOD` above it: otherwise `docker compose stop worker` kills the job once the grace period runs out.
+{% endif %}{% if install_boost %}
+
+## Laravel Boost
+
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so every developer runs its installer once in their own clone, with the containers running, and picks theirs. The files it creates are git-ignored, so they don't reach the rest of the team:
+
+```bash
+docker compose exec app php artisan boost:install
+```
+
+The MCP server it registers is started by the agent with `php artisan boost:mcp`, which needs PHP on your machine. Without it, change that command in the agent's MCP configuration (e.g. `.mcp.json`) to `docker compose exec -T app php artisan boost:mcp`.
 {% endif %}
 
 ## Staging and production

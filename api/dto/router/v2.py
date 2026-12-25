@@ -92,8 +92,8 @@ async def new_inertia(
     install_boost: bool = Query(
         default=False,
         description=(
-            "Install `laravel/boost` for AI-assisted coding. "
-            "Runs `composer global require laravel/boost --dev` before `laravel new`."
+            "Add `laravel/boost`, for AI-assisted coding, to the project's `require-dev`. Run "
+            "`php artisan boost:install` in the project afterwards to configure your AI agents."
         ),
     ),
     auth_features: List[str] = Query(
