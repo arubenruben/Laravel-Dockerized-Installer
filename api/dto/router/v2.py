@@ -203,6 +203,14 @@ async def new_inertia(
             "Without it nothing scheduled ever runs."
         ),
     ),
+    security_headers: bool = Query(
+        default=True,
+        description=(
+            "Send security headers with every response, through a middleware in the project: no framing by "
+            "other sites, no content type guessing, a referrer policy and, when `APP_URL` is https, "
+            "`Strict-Transport-Security`. A response that sets one of them itself keeps its own value."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -290,6 +298,7 @@ async def new_inertia(
         "horizon": horizon,
         "worker_queues": worker_queues,
         "scheduler": scheduler,
+        "security_headers": security_headers,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,

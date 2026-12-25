@@ -27,6 +27,7 @@ CONTEXT = {
     "horizon": False,
     "worker_queues": "default",
     "scheduler": True,
+    "security_headers": True,
     "app_name": "demo",
     "starter_kit": "react",
     "auth_provider": "laravel",

@@ -65,7 +65,7 @@ NEW = [name for name in V2 if name not in V1]
 def test_swagger_still_shows_the_parameters_this_file_expects():
     # A guard for the other tests: if these change, the README needs a look.
     assert V1.keys() <= V2.keys()
-    assert {"locale", "queue", "horizon", "worker_queues", "scheduler", "telescope", "proxy_network", "max_upload_mb", "ci_provider"} == set(NEW)
+    assert {"locale", "queue", "horizon", "worker_queues", "security_headers", "scheduler", "telescope", "proxy_network", "max_upload_mb", "ci_provider"} == set(NEW)
 
 
 def test_every_new_parameter_is_in_the_v2_section_and_nothing_else_is():

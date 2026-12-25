@@ -217,6 +217,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
 | `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
 | `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
+| `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 | `DB_ROOT_PASSWORD` | yes | — | Password of the MySQL `root` user |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
@@ -358,6 +359,21 @@ Some Docker setups (Docker Desktop, or the userland proxy) make every connection
 Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 If the proxy runs in Docker on the same host, you can skip the published port: regenerate the project with `proxy_network=<name>` (an existing Docker network the proxy is attached to) and `app` joins that network under the alias `{{ app_slug }}-stage` / `{{ app_slug }}-prod` instead.
+{%- endif %}
+{%- if security_headers %}
+
+## Security headers
+
+`app/Http/Middleware/SecurityHeaders.php` adds these headers to every response of the app, error pages included, in every environment:
+
+| Header | Value | Effect |
+|---|---|---|
+| `X-Frame-Options`, `Content-Security-Policy` | `DENY`, `frame-ancestors 'none'` | No page can show the app in a frame |
+| `X-Content-Type-Options` | `nosniff` | Browsers do not guess a content type |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Other sites only see the app's origin, not the full address |
+| `Strict-Transport-Security` | `max-age=31536000` | Sent when `APP_URL` or the request is https: browsers use only https for this domain for a year |
+
+A header that the response sets itself is kept. To show a response in a frame on one of the app's own pages, such as a PDF preview, return `SecurityHeaders::allowSameOriginFraming($response)`. Files that nginx serves straight from `public/` (assets, `storage/`) do not pass through Laravel and do not get these headers. There is no script or style policy: add one once you have checked it against your pages.
 {%- endif %}
 
 ## Security updates
