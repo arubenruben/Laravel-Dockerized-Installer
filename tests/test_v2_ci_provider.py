@@ -618,22 +618,13 @@ def test_the_readme_deploy_command_matches_the_pipeline_header(client, provider)
     )
 
 
-# ── The /v1 flows are unchanged ──────────────────────────────────────────────
+# ── /v1/release is unchanged ──────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", ["/v1/new-inertia", "/v1/release"])
-def test_v1_has_no_ci_provider_parameter(client, path):
-    parameters = client.get("/openapi.json").json()["paths"][path]["get"]["parameters"]
+def test_v1_has_no_ci_provider_parameter(client):
+    parameters = client.get("/openapi.json").json()["paths"]["/v1/release"]["get"]["parameters"]
 
     assert "ci_provider" not in {p["name"] for p in parameters}
-
-
-@pytest.mark.parametrize("provider", PROVIDERS)
-def test_v1_output_has_no_pipeline_and_a_ci_provider_param_is_ignored(client, provider):
-    response = client.get("/v1/new-inertia", params={"app_name": "demo", "ci_provider": provider})
-    assert response.status_code == 200, response.text
-
-    assert not {name for name in _files(zipfile.ZipFile(io.BytesIO(response.content))) if name in FILES.values()}
 
 
 # ── Real `docker compose config` ─────────────────────────────────────────────

@@ -37,8 +37,8 @@ def calls(monkeypatch):
     return recorded
 
 
-def _generate(version: str, **params) -> zipfile.ZipFile:
-    response = TestClient(app).get(f"/{version}/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
+def _generate(**params) -> zipfile.ZipFile:
+    response = TestClient(app).get("/v2/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
     assert response.status_code == 200, response.text
     return zipfile.ZipFile(io.BytesIO(response.content))
 
@@ -47,9 +47,8 @@ def _index(calls, *prefix) -> int:
     return next(i for i, call in enumerate(calls) if call.cmd[: len(prefix)] == list(prefix))
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_boost_becomes_a_dev_dependency_of_the_project(calls, version):
-    _generate(version, install_boost="true")
+def test_boost_becomes_a_dev_dependency_of_the_project(calls):
+    _generate(install_boost="true")
 
     create = _index(calls, "composer", "create-project")
     require = _index(calls, "composer", "require", "laravel/boost")
@@ -61,7 +60,7 @@ def test_boost_becomes_a_dev_dependency_of_the_project(calls, version):
 
 
 def test_boost_comes_after_the_other_optional_packages(calls):
-    _generate("v2", install_boost="true", testing_framework="pest", queue="redis", horizon="true")
+    _generate(install_boost="true", testing_framework="pest", queue="redis", horizon="true")
 
     packages = [call.cmd[2] for call in calls if call.cmd[:2] == ["composer", "require"]]
     assert packages.index("laravel/boost") > max(
@@ -69,25 +68,22 @@ def test_boost_comes_after_the_other_optional_packages(calls):
     )
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("boost", ["true", "false"])
-def test_nothing_is_installed_globally(calls, version, boost):
-    _generate(version, install_boost=boost)
+def test_nothing_is_installed_globally(calls, boost):
+    _generate(install_boost=boost)
 
     assert not any("global" in call.cmd for call in calls)
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_without_the_option_there_is_no_boost(calls, version):
-    readme = _generate(version).read("demo/README.md").decode()
+def test_without_the_option_there_is_no_boost(calls):
+    readme = _generate().read("demo/README.md").decode()
 
     assert not any("laravel/boost" in call.cmd for call in calls)
     assert "Boost" not in readme
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_the_readme_says_how_to_configure_the_agents(calls, version):
-    readme = _generate(version, install_boost="true").read("demo/README.md").decode()
+def test_the_readme_says_how_to_configure_the_agents(calls):
+    readme = _generate(install_boost="true").read("demo/README.md").decode()
     section = readme.split("\n## Laravel Boost\n")[1].split("\n## ")[0]
 
     assert "php artisan boost:install" in section

@@ -39,16 +39,7 @@ TEMPLATES: list[tuple[str, str]] = [
 # one file (see ``INERTIA_SERVER_TEMPLATES_V2``).
 TemplateSpec = tuple[str, str] | tuple[str, str, dict]
 
-# Templates injected into the server-generated Inertia project (v1: dev-only,
-# php-cli + php artisan serve).
-INERTIA_SERVER_TEMPLATES: list[TemplateSpec] = [
-    ("Dockerfile-inertia.j2", "Dockerfile"),
-    ("docker-compose-inertia.yml.j2", "docker-compose.yml"),
-    ("entrypoint.sh.j2", "entrypoint.sh"),
-    ("README.inertia.md.j2", "README.md"),
-]
-
-# Templates injected into the server-generated Inertia project (v2: adds
+# Templates injected into the server-generated Inertia project (a dev stack, plus
 # staging/production stacks running php-fpm + nginx, with dev vs. stage/prod
 # entrypoints split out). Both stacks render the same deploy template; the
 # extra context sets what differs: ``deploy_env`` is the value of ``APP_ENV``,
@@ -879,8 +870,6 @@ def _write_deploy_config_test(project_dir: Path, templates: list[TemplateSpec], 
         for spec in templates
         if spec[1] in ("docker-compose.stage.yml", "docker-compose.prod.yml")
     ]
-    if not stacks:
-        return  # v1 has no staging or production stack
     passed = [
         set(_COMPOSE_VARIABLE_RE.findall(re.split(r"\n(?=\S)", stack.split("\nx-app-environment:", 1)[1], maxsplit=1)[0]))
         for stack in stacks
@@ -1047,7 +1036,7 @@ def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
 
 
 async def build_inertia_project_zip(
-    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec]
 ) -> io.BytesIO:
     """
     Scaffolds a complete Laravel + Inertia.js project on the server and returns
@@ -1065,7 +1054,7 @@ async def build_inertia_project_zip(
 
 
 def _build_inertia_project_zip_sync(
-    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec]
 ) -> io.BytesIO:
     """
     Server-side project generation flow:

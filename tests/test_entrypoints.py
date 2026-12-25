@@ -1,6 +1,5 @@
 """
-What the entrypoints have in common: the dev ones, ``docker/dev.entrypoint.sh`` (v2) and
-``entrypoint.sh`` (v1), and ``docker/prod.entrypoint.sh``.
+What the entrypoints have in common: ``docker/dev.entrypoint.sh`` and ``docker/prod.entrypoint.sh``.
 
 The scripts really run, with stand-ins for ``php``, ``composer`` and the servers.
 """
@@ -15,8 +14,8 @@ from fastapi.testclient import TestClient
 from main import app
 from services import installer_service
 
-ENTRYPOINTS = [("v1", "entrypoint.sh"), ("v2", "docker/dev.entrypoint.sh")]
-ALL_ENTRYPOINTS = [*ENTRYPOINTS, ("v2", "docker/prod.entrypoint.sh")]
+DEV_ENTRYPOINT = "docker/dev.entrypoint.sh"
+ENTRYPOINTS = [DEV_ENTRYPOINT, "docker/prod.entrypoint.sh"]
 DBS = ["mysql", "postgres", "sqlite"]
 SERVER_DBS = ["mysql", "postgres"]
 
@@ -34,8 +33,8 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-def _read(client: TestClient, version: str, path: str, **params) -> str:
-    response = client.get(f"/{version}/new-inertia", params={"app_name": "demo", **params})
+def _read(client: TestClient, path: str, **params) -> str:
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", **params})
     assert response.status_code == 200, response.text
     return zipfile.ZipFile(io.BytesIO(response.content)).read(f"demo/{path}").decode()
 
@@ -44,17 +43,15 @@ def _read(client: TestClient, version: str, path: str, **params) -> str:
 
 
 @pytest.mark.parametrize("db", DBS)
-@pytest.mark.parametrize("version, path", ENTRYPOINTS)
-def test_web_requests_see_the_compose_environment(client, version, path, db):
+def test_web_requests_see_the_compose_environment(client, db):
     # `artisan serve` drops the container's environment without --no-reload.
-    last_line = _read(client, version, path, db=db).rstrip().splitlines()[-1]
+    last_line = _read(client, DEV_ENTRYPOINT, db=db).rstrip().splitlines()[-1]
 
     assert last_line == "exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload"
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_the_readme_says_which_value_wins(client, version):
-    readme = _read(client, version, "README.md")
+def test_the_readme_says_which_value_wins(client):
+    readme = _read(client, "README.md")
     section = readme.split("\n### Environment variables in development\n")[1].split("\n## ")[0]
 
     assert "wins over the same variable in `.env`" in section
@@ -79,10 +76,10 @@ fi
 """
 
 
-def _boot(client, tmp_path, version, path, db, *, connect_after=1, migration_error=""):
+def _boot(client, tmp_path, path, db, *, connect_after=1, migration_error=""):
     """Runs the entrypoint; returns its result and the checks, migrations and servers it started."""
     script = tmp_path / "entrypoint.sh"
-    script.write_text(_read(client, version, path, db=db))
+    script.write_text(_read(client, path, db=db))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stubs = {
@@ -115,18 +112,18 @@ def _boot(client, tmp_path, version, path, db, *, connect_after=1, migration_err
 
 
 @pytest.mark.parametrize("db", SERVER_DBS)
-@pytest.mark.parametrize("version, path", ALL_ENTRYPOINTS)
-def test_a_late_database_is_waited_for_then_migrated(client, tmp_path, version, path, db):
-    result, events = _boot(client, tmp_path, version, path, db, connect_after=7)
+@pytest.mark.parametrize("path", ENTRYPOINTS)
+def test_a_late_database_is_waited_for_then_migrated(client, tmp_path, path, db):
+    result, events = _boot(client, tmp_path, path, db, connect_after=7)
 
     assert result.returncode == 0, result.stderr
     assert events == ["check"] * 7 + ["migrate", "serve"]
 
 
 @pytest.mark.parametrize("db", DBS)
-@pytest.mark.parametrize("version, path", ALL_ENTRYPOINTS)
-def test_a_broken_migration_runs_once_and_its_error_ends_the_log(client, tmp_path, version, path, db):
-    result, events = _boot(client, tmp_path, version, path, db, migration_error="no such table: the_real_mistake")
+@pytest.mark.parametrize("path", ENTRYPOINTS)
+def test_a_broken_migration_runs_once_and_its_error_ends_the_log(client, tmp_path, path, db):
+    result, events = _boot(client, tmp_path, path, db, migration_error="no such table: the_real_mistake")
 
     assert result.returncode != 0
     assert events.count("migrate") == 1 and "serve" not in events
@@ -135,18 +132,17 @@ def test_a_broken_migration_runs_once_and_its_error_ends_the_log(client, tmp_pat
 
 
 @pytest.mark.parametrize("db", SERVER_DBS)
-@pytest.mark.parametrize("version, path", ALL_ENTRYPOINTS)
-def test_an_unreachable_database_is_reported_with_the_connection_error(client, tmp_path, version, path, db):
-    result, events = _boot(client, tmp_path, version, path, db, connect_after=1000)
+@pytest.mark.parametrize("path", ENTRYPOINTS)
+def test_an_unreachable_database_is_reported_with_the_connection_error(client, tmp_path, path, db):
+    result, events = _boot(client, tmp_path, path, db, connect_after=1000)
 
     assert result.returncode != 0
     assert events == ["check"] * 30
     assert result.stdout.rstrip().endswith("SQLSTATE[HY000] [2002] Connection refused")
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
 @pytest.mark.parametrize("db", DBS)
-def test_the_readme_says_to_read_the_first_failure(client, version, db):
-    readme = _read(client, version, "README.md", db=db)
+def test_the_readme_says_to_read_the_first_failure(client, db):
+    readme = _read(client, "README.md", db=db)
 
     assert "**first** failure in `docker compose logs app`" in readme

@@ -6,7 +6,9 @@ dev server advertises an address the browser can reach.
 import logging
 
 import pytest
+from fastapi.testclient import TestClient
 
+from main import app
 from services import installer_service
 
 # The parts the patches touch, as the react / vue kits (.ts) and the Livewire ones (.js) ship them.
@@ -151,11 +153,8 @@ def test_the_packages_are_installed_before_chisel_builds_the_assets(monkeypatch,
 
     monkeypatch.setattr(installer_service, "_run", fake_run)
     monkeypatch.setattr(installer_service, "_build_env", lambda: {})
-    context = {
-        "php_version": "8.4", "app_port": "8000", "db": "sqlite", "app_name": "demo", "starter_kit": "react",
-        "auth_provider": "laravel", "teams": False, "testing_framework": "phpunit", "install_boost": False,
-    }
-    installer_service._build_inertia_project_zip_sync(context)
+    response = TestClient(app).get("/v2/new-inertia", params={"db": "sqlite", "queue": "sync"})
+    assert response.status_code == 200, response.text
 
     install = commands.index(["npm", "install", "--save-dev", "@fontsource/instrument-sans"])
     assert install < next(i for i, cmd in enumerate(commands) if "install:features" in cmd)

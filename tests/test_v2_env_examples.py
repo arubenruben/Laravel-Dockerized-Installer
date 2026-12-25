@@ -128,9 +128,8 @@ def test_the_filled_in_files_are_git_ignored_and_the_readme_says_so(client):
     assert "cp .env.prod.example .env.prod" in files["README.md"]
 
 
-@pytest.mark.parametrize("path", ["/v1/new-inertia", "/v2/new-inertia"])
-def test_no_file_uses_the_unsupported_mysql_8_0(client, path):
-    response = client.get(path, params={"app_name": "demo", "db": "mysql"})
+def test_no_file_uses_the_unsupported_mysql_8_0(client):
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", "db": "mysql"})
     archive = zipfile.ZipFile(io.BytesIO(response.content))
     texts = {name: archive.read(name).decode() for name in archive.namelist()}
 

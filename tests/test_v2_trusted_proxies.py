@@ -189,9 +189,8 @@ def test_the_environment_replaces_the_default_addresses(tmp_path):
 # ── The generated project ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_both_endpoints_generate_the_patched_files(client, version):
-    response = client.get(f"/{version}/new-inertia", params={"app_name": "demo", "db": "sqlite"})
+def test_the_endpoint_generates_the_patched_files(client):
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", "db": "sqlite"})
     assert response.status_code == 200, response.text
     archive = zipfile.ZipFile(io.BytesIO(response.content))
 

@@ -87,10 +87,6 @@ def test_it_exists_before_the_pest_conversion(client):
     assert [there for cmd, there in client.commands if "--drift" in cmd] == [True]
 
 
-def test_v1_projects_have_no_deploy_files_to_test(client):
-    assert TEST not in _files(client, "/v1/new-inertia")
-
-
 @pytest.mark.skipif(shutil.which("php") is None, reason="php is not installed")
 @pytest.mark.parametrize("queue", ["sync", "database", "redis"])
 def test_it_is_valid_php(client, tmp_path, queue):

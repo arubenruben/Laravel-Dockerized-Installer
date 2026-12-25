@@ -12,12 +12,12 @@ import pytest
 from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from dto.router import v1, v2
+from dto.router import v2
 from main import app
 from services import generation_limits, installer_service
 from services.generation_limits import GenerationLimiter
 
-PATHS = ["/v1/new-inertia", "/v2/new-inertia"]
+PATH = "/v2/new-inertia"
 
 
 @pytest.fixture
@@ -27,8 +27,7 @@ def limits(monkeypatch):
     async def build(context, templates=None):
         return io.BytesIO(b"zip")
 
-    for router in (v1, v2):
-        monkeypatch.setattr(router, "build_inertia_project_zip", build)
+    monkeypatch.setattr(v2, "build_inertia_project_zip", build)
 
     def set_limits(*, concurrent=2, per_hour=5):
         monkeypatch.setattr(generation_limits, "limiter", GenerationLimiter(concurrent=concurrent, per_hour=per_hour))
@@ -39,8 +38,7 @@ def limits(monkeypatch):
 # ── At once ──────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", PATHS)
-def test_a_request_past_the_concurrent_limit_is_told_to_come_back(limits, monkeypatch, path):
+def test_a_request_past_the_concurrent_limit_is_told_to_come_back(limits, monkeypatch):
     limits(concurrent=1)
     started, finish = threading.Event(), threading.Event()
 
@@ -49,14 +47,14 @@ def test_a_request_past_the_concurrent_limit_is_told_to_come_back(limits, monkey
         await asyncio.to_thread(finish.wait, 10)
         return io.BytesIO(b"zip")
 
-    monkeypatch.setattr(v1, "build_inertia_project_zip", slow_build)
+    monkeypatch.setattr(v2, "build_inertia_project_zip", slow_build)
     with TestClient(app) as client:
         answers = []
-        first = threading.Thread(target=lambda: answers.append(client.get("/v1/new-inertia")))
+        first = threading.Thread(target=lambda: answers.append(client.get(PATH)))
         first.start()
         assert started.wait(10)
 
-        busy = client.get(path)
+        busy = client.get(PATH)
         assert busy.status_code == 503
         assert int(busy.headers["retry-after"]) > 0
         # Everything else keeps working meanwhile.
@@ -71,13 +69,17 @@ def test_a_request_past_the_concurrent_limit_is_told_to_come_back(limits, monkey
 def test_a_failed_generation_gives_its_place_back(limits, monkeypatch):
     limits(concurrent=1)
 
-    async def broken_build(context, templates=None):
-        raise RuntimeError("npm failed")
+    failures = [RuntimeError("npm failed")]
 
-    monkeypatch.setattr(v1, "build_inertia_project_zip", broken_build)
+    async def build_that_fails_once(context, templates=None):
+        if failures:
+            raise failures.pop()
+        return io.BytesIO(b"zip")
+
+    monkeypatch.setattr(v2, "build_inertia_project_zip", build_that_fails_once)
     client = TestClient(app)
 
-    assert client.get("/v1/new-inertia").status_code == 500
+    assert client.get(PATH).status_code == 500
     assert client.get("/v2/new-inertia").status_code == 200
 
 
@@ -90,7 +92,7 @@ def test_a_client_gets_a_number_of_generations_per_hour(limits, monkeypatch):
     monkeypatch.setattr(generation_limits.time, "monotonic", lambda: now)
     client = TestClient(app)
 
-    assert [client.get(path).status_code for path in PATHS] == [200, 200]
+    assert [client.get(PATH).status_code for _ in range(2)] == [200, 200]
     now += 600
     refused = client.get("/v2/new-inertia")
     assert refused.status_code == 429

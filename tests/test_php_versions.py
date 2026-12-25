@@ -19,7 +19,7 @@ from services import github_service, installer_service
 from services.php_versions import DEFAULT_PHP_VERSION, MINIMUM_PHP_RELEASES, php_version_error
 
 REPO = Path(__file__).parent.parent
-INERTIA = ["/v1/new-inertia", "/v2/new-inertia"]
+INERTIA = "/v2/new-inertia"
 RELEASE = "/v1/release"
 
 
@@ -61,7 +61,7 @@ def _files(response) -> dict[str, str]:
 # ── Validation ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize(
     "version, minimum",
     [("8.4.26", "8.4.27"), ("8.4.0", "8.4.27"), ("8.5.11", "8.5.12")],
@@ -73,7 +73,7 @@ def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path,
     assert f"{minimum}." in response.json()["detail"]
 
 
-@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", ["8.3", "8.3.36", "8.2", "8.2.35", "8.1.99", "7.4"])
 def test_a_branch_below_8_4_is_rejected_naming_the_minimum(client, path, version):
     response = _get(client, path, php_version=version)
@@ -88,7 +88,7 @@ def test_the_release_endpoint_says_why_an_old_laravel_can_not_be_generated(clien
     assert "does not run on PHP 8.4 or later" in detail
 
 
-@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", ["8", "8.4.27.1", "8.4-fpm", "latest", "8.4.27\nRUN x"])
 def test_anything_but_a_branch_or_a_release_is_rejected(client, path, version):
     assert _get(client, path, php_version=version).status_code == 422
@@ -107,15 +107,15 @@ def test_a_branch_newer_than_the_table_is_accepted():
 # ── Generated files ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", [None, "8.4", "8.4.27", "8.5.12"])
 def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(client, path, version):
     files = _files(_get(client, path, **({"php_version": version} if version else {})))
     expected = version or "8.4.27"
 
-    sapi = "fpm" if path == "/v2/new-inertia" else "cli"
+    sapi = "fpm" if path == INERTIA else "cli"
     assert files["Dockerfile"].startswith(f"FROM php:{expected}-{sapi}-alpine\n")
-    if path in INERTIA:
+    if path == INERTIA:
         vite = yaml.safe_load(files["docker-compose.yml"])["services"]["vite"]
         if vite["image"].startswith("php:"):
             assert vite["image"] == f"php:{expected}-cli-alpine"
@@ -145,7 +145,7 @@ def test_no_template_sets_php_ini_values_per_request():
         assert not re.search(r"PHP_(ADMIN_)?VALUE", text), template.name
 
 
-@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 def test_the_generated_readme_explains_security_updates(client, path):
     readme = _files(_get(client, path))["README.md"]
     section = readme.split("\n## Security updates\n")[1].split("\n## ")[0]
