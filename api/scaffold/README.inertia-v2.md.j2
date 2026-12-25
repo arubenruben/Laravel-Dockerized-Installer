@@ -223,7 +223,11 @@ The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_s
 
 ### Commands after a deploy
 
-`app` migrates the database on every start (`docker/prod.entrypoint.sh` runs `php artisan migrate --force` as `www-data`, retrying until the database is reachable), so a deploy applies new migrations by itself{% if queue != 'sync' %}, and `worker` starts once `app` is healthy{% endif %}. Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
+`app` migrates the database on every start (`docker/prod.entrypoint.sh` {% if db != 'sqlite' %}waits until the database accepts connections, then {% endif %}runs `php artisan migrate --force` once, as `www-data`), so a deploy applies new migrations by itself{% if queue != 'sync' %}, and `worker` starts once `app` is healthy{% endif %}.
+
+If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ 'MySQL' if db == 'mysql' else 'SQLite' }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
+
+Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan <command>
