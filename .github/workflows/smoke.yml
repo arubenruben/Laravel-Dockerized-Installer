@@ -1,0 +1,66 @@
+name: Smoke test
+
+# Generates real projects with the API image and builds them. The test suite replaces
+# Composer and npm with stubs, so it cannot see that a project no longer builds.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/smoke.yml"
+      - "api/Dockerfile"
+      - "api/scaffold/**"
+      - "api/services/installer_service.py"
+      - "tests/smoke.sh"
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: react, postgres, redis, horizon
+            query: starter_kit=react&db=postgres&queue=redis&horizon=true
+          - name: vue, sqlite, sync
+            query: starter_kit=vue&db=sqlite&queue=sync
+          - name: livewire, mysql, database
+            query: starter_kit=livewire&db=mysql&queue=database
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the API image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./api
+          load: true
+          tags: installer-api:smoke
+          cache-from: type=gha
+
+      - name: Start the API
+        run: |
+          docker run -d --name api -p 8000:8000 -e GENERATION_RATE_LIMIT=0 installer-api:smoke
+          curl -sSf --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8000/health
+
+      - name: Generate the project and build it
+        env:
+          QUERY: ${{ matrix.query }}
+        run: sh tests/smoke.sh http://localhost:8000 "$QUERY"
+
+      - name: Show the API log
+        if: failure()
+        run: docker logs api

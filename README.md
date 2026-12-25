@@ -264,6 +264,24 @@ The API image is rebuilt without cache every week, and its build fails if Debian
 
 ---
 
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests replace Composer and npm with stubs, so they need neither. To check that a real project still builds, start the API (without the hourly limit) and generate one:
+
+```bash
+cd api && GENERATION_RATE_LIMIT=0 uvicorn main:app --port 8000
+sh tests/smoke.sh http://localhost:8000 'starter_kit=vue&db=sqlite&queue=sync'   # in another terminal
+```
+
+GitHub Actions runs the tests on every pull request and before it publishes an image or updates the Hugging Face Space. The smoke test runs every night and on pull requests that change the templates or the generator.
+
+---
+
 ## Project structure
 
 ```
