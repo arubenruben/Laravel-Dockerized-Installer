@@ -273,7 +273,7 @@ def _stack_rows(readme: str) -> dict[str, list[str]]:
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 @pytest.mark.parametrize("db", DBS)
 def test_stack_table_lists_exactly_the_services_of_the_compose_files(client, db, queue, horizon, proxy):
-    archive = _get_project(client, **_combo(db, queue, horizon, proxy, php_version="8.3", app_port="9090"))
+    archive = _get_project(client, **_combo(db, queue, horizon, proxy, php_version="8.5", app_port="9090"))
     rows = _stack_rows(_text(archive, "README.md"))
     dev, stage, prod = (yaml.safe_load(_text(archive, name))["services"] for name in ("docker-compose.yml", *STACKS))
 
@@ -289,7 +289,7 @@ def test_stack_table_lists_exactly_the_services_of_the_compose_files(client, db,
 @pytest.mark.parametrize("db", DBS)
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, db, queue, horizon):
-    archive = _get_project(client, **_combo(db, queue, horizon, None, php_version="8.3", app_port="9090"))
+    archive = _get_project(client, **_combo(db, queue, horizon, None, php_version="8.5", app_port="9090"))
     rows = _stack_rows(_text(archive, "README.md"))
     dev = yaml.safe_load(_text(archive, "docker-compose.yml"))["services"]
     dockerfile = _text(archive, "Dockerfile")
@@ -302,12 +302,12 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)
 
         if "build" in service:
-            assert dockerfile.startswith("FROM php:8.3-fpm-alpine\n")
-            assert "php:8.3-fpm-alpine" in image
+            assert dockerfile.startswith("FROM php:8.5-fpm-alpine\n")
+            assert "php:8.5-fpm-alpine" in image
         elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
         elif name == "vite":
-            assert image.startswith(f"{service['image']},") and service["image"] == "php:8.3-cli-alpine"
+            assert image.startswith(f"{service['image']},") and service["image"] == "php:8.5-cli-alpine"
             assert "apk add --no-cache nodejs npm" in service["command"]
         else:
             assert image == service["image"], name
