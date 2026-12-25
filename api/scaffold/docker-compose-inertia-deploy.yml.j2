@@ -40,7 +40,7 @@
 # The project's generated .env is read this way too, so its dev values (a localhost
 # APP_URL{% if db != 'sqlite' %}, DB_PASSWORD=secret{% endif %}) apply until you override them.
 #
-# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if ci_provider != 'none' %}, IMAGE_TAG{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if db == 'mysql' %}, DB_ROOT_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
+# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if ci_provider != 'none' %}, IMAGE_TAG{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
 # MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS. Everything else has a default.{% else %}.
 # Everything else has a default, e.g. mail goes to the log (MAIL_MAILER=log) until
 # you configure MAIL_*.{% endif %}
@@ -85,11 +85,15 @@ x-service-defaults: &service-defaults
       max-size: ${CONTAINER_LOG_MAX_SIZE:-10m}
       max-file: "${CONTAINER_LOG_MAX_FILES:-5}"
 
+# Every service names the variables it gets, so each one has only its own secrets. Don't
+# add `env_file: stack.env`: it would give all of them to every service.
 x-app-environment: &app-environment
   APP_NAME: {{ app_name_default | yaml_quote }}
   APP_ENV: {{ deploy_env }}
   APP_DEBUG: "false"
   APP_KEY: ${APP_KEY:?APP_KEY must be set}
+  # Keys that APP_KEY replaced, separated by commas: what they encrypted stays readable.
+  APP_PREVIOUS_KEYS: ${APP_PREVIOUS_KEYS:-}
   # Base URL of every link the app generates; the request's Host header is not used.
   APP_URL: ${APP_URL:?APP_URL must be set, e.g. https://app.example.com}
   # Whose X-Forwarded-* headers the app believes. Empty means the private ranges in
@@ -335,7 +339,9 @@ services:
       MYSQL_DATABASE: laravel
       MYSQL_USER: laravel
       MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD must be set}
+      # Only read on the first start, when MySQL creates the database; without it that start
+      # fails. Nothing uses it afterwards, so remove it from the environment then.
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-}
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:

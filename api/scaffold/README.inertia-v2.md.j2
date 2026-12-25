@@ -226,13 +226,14 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
+| `APP_PREVIOUS_KEYS` | no | — | Keys that `APP_KEY` replaced, separated by commas; see [Deploying with Portainer](#deploying-with-portainer) |
 | `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
 | `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
 | `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` (staging: `debug`) | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
-| `DB_ROOT_PASSWORD` | yes | — | Password of the MySQL `root` user |
+| `DB_ROOT_PASSWORD` | first deploy | — | Password of the MySQL `root` user, set when the database is created. Without it the first deploy stops with MySQL's message "Database is uninitialized and password option is not specified". Remove it afterwards: nothing uses it |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
@@ -276,6 +277,29 @@ docker compose -f docker-compose.prod.yml up -d --no-build
 {%- if ci_provider != 'none' %} The generated pipeline pushes such images; its tags are listed under [CI pipeline](#ci-pipeline).{% else %} Regenerate the project with `ci_provider=github` or `ci_provider=gitlab` to get a pipeline that builds and pushes the image.{% endif %}
 
 {% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
+
+### Deploying with Portainer
+
+Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path (or paste the file), and add the variables under *Environment variables*. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
+
+- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`{% if db == 'mysql' %}, and `DB_ROOT_PASSWORD` for the first deploy only: remove it once the database is up, and set it again only if you recreate the volume{% endif %}.
+- **Settings:** `APP_URL`{% if ci_provider != 'none' %}, `IMAGE_TAG`, `APP_IMAGE`{% endif %}, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, and any optional variable you want to change.
+
+Never add:
+
+- `env_file: stack.env`. It hands every variable of the stack to every service. In the Compose files each service names the variables it gets, so it only has its own secrets.
+- The password of someone's account in the app. Nothing in the project reads one: people choose their own when they register or through a password-reset link.
+
+If someone may have read the variables, replace the secrets:
+
+- `APP_KEY`: move the old key to `APP_PREVIOUS_KEYS` and set a new one. Sessions and encrypted data stay readable. Remove the old key once nothing encrypted with it is left.
+{%- if db != 'sqlite' %}
+- `DB_PASSWORD`: change it in the database (`ALTER USER{% if db == 'mysql' %} 'laravel'@'%' IDENTIFIED BY '…'{% else %} laravel PASSWORD '…'{% endif %}`), then in Portainer, and redeploy. The variable alone only sets it in a new, empty volume.
+{%- endif %}
+{%- if queue == 'redis' %}
+- `REDIS_PASSWORD`: change it in Portainer and redeploy.
+{%- endif %}
+- `MAIL_PASSWORD`: create a new one at the mail provider.
 
 ### Commands after a deploy
 

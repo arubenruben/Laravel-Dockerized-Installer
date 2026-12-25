@@ -49,7 +49,6 @@ REQUIRED_MESSAGES = {
     "APP_KEY": "APP_KEY must be set",
     "APP_URL": "APP_URL must be set, e.g. https://app.example.com",
     "DB_PASSWORD": "DB_PASSWORD must be set",
-    "DB_ROOT_PASSWORD": "DB_ROOT_PASSWORD must be set",
     "REDIS_PASSWORD": "REDIS_PASSWORD must be set",
 }
 # Only production requires these: staging writes its emails to the log.
@@ -206,7 +205,9 @@ def test_database_containers_refuse_to_start_without_a_password(client, stack):
     postgres = _compose(client, stack, db="postgres")["services"]["db"]["environment"]
 
     assert mysql["MYSQL_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
-    assert mysql["MYSQL_ROOT_PASSWORD"] == "${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD must be set}"
+    # MySQL itself refuses to create a database without it, and never reads it again. Requiring it
+    # here would keep it among the deploy's variables for good.
+    assert mysql["MYSQL_ROOT_PASSWORD"] == "${DB_ROOT_PASSWORD:-}"
     assert postgres["POSTGRES_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
 
 
@@ -278,7 +279,7 @@ def test_config_fails_in_a_clean_shell_naming_a_missing_variable(client, tmp_pat
 
 
 @pytest.mark.parametrize("stack", STACKS)
-@pytest.mark.parametrize("missing", ["APP_KEY", "APP_URL", "DB_PASSWORD", "DB_ROOT_PASSWORD", "REDIS_PASSWORD"])
+@pytest.mark.parametrize("missing", ["APP_KEY", "APP_URL", "DB_PASSWORD", "REDIS_PASSWORD"])
 def test_config_names_the_one_variable_that_is_missing(client, tmp_path, stack, missing):
     env = {key: value for key, value in REQUIRED.items() if key != missing}
     result = _compose_config(tmp_path, _stack_text(client, stack, db="mysql", queue="redis"), env)

@@ -363,8 +363,9 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     assert documented == referenced - covered_by_the_limits_row
     assert documented_required == required
     assert required == {"APP_KEY", "APP_URL"} | ({"DB_PASSWORD"} if db != "sqlite" else set()) | (
-        {"DB_ROOT_PASSWORD"} if db == "mysql" else set()
-    ) | ({"REDIS_PASSWORD"} if queue == "redis" else set()) | MAIL_REQUIRED
+        {"REDIS_PASSWORD"} if queue == "redis" else set()
+    ) | MAIL_REQUIRED
+    assert [row[1] for row in rows if "`DB_ROOT_PASSWORD`" in row[0]] == (["first deploy"] if db == "mysql" else [])
     assert not MAIL_REQUIRED & _placeholders(_text(archive, "docker-compose.stage.yml"))[1]
 
 
@@ -456,6 +457,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "### Environment variables",
         "### Email",
         "### Deploying",
+        "### Deploying with Portainer",
         "### Commands after a deploy",
         "### Frontend variables (`VITE_*`)",
     ]
