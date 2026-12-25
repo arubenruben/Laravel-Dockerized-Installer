@@ -164,7 +164,9 @@ services:
       MYSQL_PASSWORD: secret
       MYSQL_ROOT_PASSWORD: rootsecret
     ports:
-      - "3306:3306"
+      # Only this machine can connect: the password is a well-known one. Set DB_HOST_PORT
+      # if 3306 is taken.
+      - "127.0.0.1:${DB_HOST_PORT:-3306}:3306"
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
@@ -183,7 +185,9 @@ services:
       POSTGRES_USER: laravel
       POSTGRES_PASSWORD: secret
     ports:
-      - "5432:5432"
+      # Only this machine can connect: the password is a well-known one. Set DB_HOST_PORT
+      # if 5432 is taken.
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:

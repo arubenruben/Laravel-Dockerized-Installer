@@ -33,7 +33,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit and FastCGI header buffers |
-| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit` and request-parsing limits; installed as `conf.d/zz-app.ini` |
+| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit` request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
@@ -88,6 +88,12 @@ docker compose exec worker php artisan horizon:terminate
 ### Environment variables in development
 
 A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request{% if queue != 'sync' %}; restart the worker (`docker compose restart worker`) for it to see the change{% endif %}.
+{%- if db != 'sqlite' %}
+
+### The database from your machine
+
+A database client on this machine connects to `127.0.0.1`, port {{ 3306 if db == 'mysql' else 5432 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 3307 if db == 'mysql' else 5433 }}` in `.env`, then `docker compose up -d`.
+{%- endif %}
 
 ## Queue
 {% if queue == 'sync' %}
@@ -486,7 +492,7 @@ The services of each stack, as the Compose files define them:
 {% if queue != 'sync' %}| worker | same image as app | yes | yes |
 {% endif %}{% if scheduler %}| scheduler | same image as app | yes | yes |
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
-{% if db == 'mysql' %}| db | mysql:8.0 | host port 3306 | yes, no host port |
-{% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432 | yes, no host port |
+{% if db == 'mysql' %}| db | mysql:8.0 | host port 3306, from this machine only | yes, no host port |
+{% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |
 {% endif %}

@@ -7,6 +7,9 @@ server {
 
     charset utf-8;
 
+    # No nginx version in the Server header or on error pages.
+    server_tokens off;
+
     # nginx's default (1M) answers 413 before PHP is invoked. Must match
     # post_max_size in docker/php/app.ini.
     client_max_body_size {{ post_max_mb }}M;

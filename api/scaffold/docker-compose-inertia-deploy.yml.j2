@@ -62,6 +62,14 @@ name: {{ app_slug }}-{{ env_suffix }}
 x-app-image: &app-image
   image: ${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}
 
+# Every service has these.
+x-service-defaults: &service-defaults
+  restart: unless-stopped
+  # No process can gain privileges, e.g. through a setuid binary. The images start as
+  # root and only ever drop privileges.
+  security_opt:
+    - no-new-privileges:true
+
 x-app-environment: &app-environment
   APP_NAME: {{ app_name_default | yaml_quote }}
   APP_ENV: {{ deploy_env }}
@@ -125,11 +133,10 @@ x-app-environment: &app-environment
 {% if background %}
 # What {{ background | join(' and ') }} {{ 'have' if background | length > 1 else 'has' }} in common.
 x-background-service: &background-service
-  <<: *app-image
+  <<: [*app-image, *service-defaults]
   # Built or pulled by `app`; never build it or pull it separately. Pulling it too
   # would race `app`, and a second build of the same image can crash BuildKit.
   pull_policy: never
-  restart: unless-stopped
   # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
   # minimal PID 1 that forwards the signal and reaps child processes.
   init: true
@@ -158,9 +165,8 @@ services:
 {% if background %}
     # The only service that builds; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the image this one built or pulled.
 {% endif %}
-    <<: *app-image
+    <<: [*app-image, *service-defaults]
     build: .
-    restart: unless-stopped
 {%- if proxy_network %}
     # No published port: the reverse proxy on the `{{ proxy_network }}` network reaches this
     # container at http://{{ app_slug }}-{{ env_suffix }}:80, the alias below. Not at `app`: Compose registers
@@ -277,8 +283,8 @@ services:
 
 {% if db == 'mysql' %}
   db:
+    <<: *service-defaults
     image: mysql:8.0
-    restart: unless-stopped
     environment:
       MYSQL_DATABASE: laravel
       MYSQL_USER: laravel
@@ -303,8 +309,8 @@ services:
           memory: ${DB_MEM_RESERVATION:-512M}
 {% elif db == 'postgres' %}
   db:
+    <<: *service-defaults
     image: postgres:16-alpine
-    restart: unless-stopped
     environment:
       POSTGRES_DB: laravel
       POSTGRES_USER: laravel
@@ -329,8 +335,8 @@ services:
 
 {% if queue == 'redis' %}
   redis:
+    <<: *service-defaults
     image: redis:7-alpine
-    restart: unless-stopped
     command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\" --save 60 1 --appendonly yes"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
