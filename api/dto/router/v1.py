@@ -1,10 +1,10 @@
 import logging
 from typing import List, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from services import github_service
+from services import generation_limits, github_service
 from services.installer_service import (
     AUTH_FEATURE_KEYS,
     build_docker_zip,
@@ -150,11 +150,14 @@ async def download(
             "description": "Ready-to-run Laravel + Inertia.js Docker project zip",
         },
         422: {"description": "Invalid parameters, e.g. a `php_version` without the latest security fixes"},
+        429: {"description": "Too many generations by this client in the last hour; `Retry-After` says when to try again"},
         500: {"description": "Server-side project generation failed"},
+        503: {"description": "The server is already generating as many projects as it can; `Retry-After` says when to try again"},
     },
     tags=["v1"],
 )
 async def new_inertia(
+    request: Request,
     # ── Inertia-specific parameters ─────────────────────────────────────────
     starter_kit: Literal["react", "vue", "livewire", "livewire-class-components"] = Query(
         default="react",
@@ -253,14 +256,15 @@ async def new_inertia(
         "auth_features": auth_features,
     }
 
-    try:
-        output_buffer = await build_inertia_project_zip(template_context)
-    except Exception as exc:
-        logger.exception("Project generation failed for app_name=%r", app_name)
-        raise HTTPException(
-            status_code=500,
-            detail="Project generation failed. Please try again or report this issue.",
-        ) from exc
+    async with generation_limits.limiter.slot(request):
+        try:
+            output_buffer = await build_inertia_project_zip(template_context)
+        except Exception as exc:
+            logger.exception("Project generation failed for app_name=%r", app_name)
+            raise HTTPException(
+                status_code=500,
+                detail="Project generation failed. Please try again or report this issue.",
+            ) from exc
 
     app_slug = slugify_app_name(app_name)
     filename = f"laravel-{app_slug}-inertia-{starter_kit}-docker.zip"

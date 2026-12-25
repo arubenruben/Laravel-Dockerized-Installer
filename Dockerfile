@@ -43,6 +43,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=user api/ .
 
+# Only the Space's own proxy can reach this port, from a private address. uvicorn then takes
+# the client's address from the proxy's X-Forwarded-For, and the hourly limit is per visitor.
+ENV FORWARDED_ALLOW_IPS="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+
 EXPOSE 7860
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "7860"]

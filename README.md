@@ -155,7 +155,7 @@ Every parameter of `/v1/new-inertia` is accepted with the same name, values and 
 | `ci_provider` | `none` \| `github` \| `gitlab` | `none` | Adds a pipeline that builds the `Dockerfile` and pushes the image to the provider's registry, for the staging/production stacks to deploy: `.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io`) or `.gitlab-ci.yml` (GitLab CI, the project's Container Registry). The staging and production stacks then require `IMAGE_TAG`, so a deploy always names the image it runs. `none` adds no file |
 | `gitlab_runner` | `dind` \| `docker-socket` | `dind` | How the GitLab pipeline builds the image. `dind` uses Docker-in-Docker, for runners that allow privileged containers, such as GitLab.com's. `docker-socket` is for self-hosted runners that give jobs the host's Docker socket; the generated README explains how to set up such a runner safely. Requires `ci_provider=gitlab`; `docker-socket` with any other value is rejected with a `422` |
 
-Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, `gitlab_runner=docker-socket` without `ci_provider=gitlab`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`.
+Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, `gitlab_runner=docker-socket` without `ci_provider=gitlab`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
 
 **Archive contents:**
 
@@ -228,6 +228,21 @@ docker compose up --build
 
 Swagger UI: `http://localhost:8000/docs`
 
+### Limits
+
+Generating a project (`/v1/new-inertia`, `/v2/new-inertia`) runs Composer and npm on the server for a minute or more, so it is limited. The other endpoints are not. Set these variables to change the limits:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time. While that many are running, another request gets a `503` |
+| `GENERATION_RATE_LIMIT` | `5` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` turns the limit off, e.g. on your own machine |
+| `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
+
+`429` and `503` come with a `Retry-After` header. The counts are kept in memory, per server process.
+
+**Behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
+
 ---
 
 ## Security
@@ -259,6 +274,7 @@ api/
 │   └── v2.py                      Route definitions (/v2/new-inertia)
 ├── services/
 │   ├── github_service.py          Fetches Laravel release list and source zips from GitHub
+│   ├── generation_limits.py       How many projects are generated at once, per client and for how long
 │   ├── php_versions.py            Oldest patched release of each PHP branch, and the default
 │   └── installer_service.py       Builds zip archives (server-side scaffolding + Jinja2 templates)
 └── scaffold/
