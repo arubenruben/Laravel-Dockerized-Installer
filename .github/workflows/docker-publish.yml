@@ -13,6 +13,10 @@ on:
       - main
       - master
       - develop
+  # Run by hand to rebuild the image without the layer cache, so that OS security updates (PHP's
+  # among them) reach it even when the repository does not change. Never on a schedule: when the
+  # image's PHP changes is a decision, not a side effect of the calendar.
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io
@@ -64,5 +68,7 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          pull: true
+          no-cache: ${{ github.event_name == 'workflow_dispatch' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

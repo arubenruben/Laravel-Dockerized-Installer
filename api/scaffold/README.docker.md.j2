@@ -45,6 +45,16 @@ docker compose logs -f app
 docker compose exec app bash
 ```
 
+## Security updates
+
+PHP is part of the image, so a security update only arrives when the image is rebuilt from a newer base image. Set the release in the `FROM` line of the `Dockerfile`, then:
+
+```bash
+docker compose build --pull   # without --pull, Docker reuses the base image it already has
+docker compose up -d
+docker compose exec app php -v
+```
+
 ## Stack
 
 | Service | Image | Port |

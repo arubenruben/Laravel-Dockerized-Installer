@@ -10,12 +10,17 @@ from services.installer_service import (
     build_inertia_project_zip,
     slugify_app_name,
 )
+from services.php_versions import (
+    DEFAULT_PHP_VERSION,
+    PHP_VERSION_DESCRIPTION,
+    PHP_VERSION_PATTERN,
+    php_version_error,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v2", tags=["v2"])
 
-PHP_VERSION_PATTERN = r"^\d+\.\d+$"
 # What Docker accepts as a network name.
 PROXY_NETWORK_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
 # A Laravel locale code: ``pt``, ``fil``, ``pt_BR``.
@@ -51,7 +56,7 @@ LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
         },
         422: {
             "description": (
-                "Invalid parameters, e.g. `horizon=true` without `queue=redis`, a `locale` that is "
+                "Invalid parameters, e.g. a `php_version` without the latest security fixes, `horizon=true` without `queue=redis`, a `locale` that is "
                 "not a language code such as `pt` or `pt_BR`, or a `proxy_network` that is not a "
                 "valid Docker network name"
             )
@@ -101,9 +106,9 @@ async def new_inertia(
     ),
     # ── Shared Docker parameters ─────────────────────────────────────────────
     php_version: str = Query(
-        default="8.4",
+        default=DEFAULT_PHP_VERSION,
         pattern=PHP_VERSION_PATTERN,
-        description="PHP version used in the generated Dockerfile (e.g. 8.4, 8.2).",
+        description=PHP_VERSION_DESCRIPTION,
     ),
     app_port: int = Query(
         default=8080,
@@ -222,7 +227,7 @@ async def new_inertia(
       nginx vhost (with ``client_max_body_size`` and larger FastCGI header buffers) and the
       dev/stage-prod entrypoint scripts (the latter also has a ``worker`` mode)
     - ``docker/php/app.ini`` – PHP ``upload_max_filesize`` / ``post_max_size`` (from
-      ``max_upload_mb``) and ``memory_limit``, installed as ``conf.d/zz-app.ini``
+      ``max_upload_mb``), ``memory_limit`` and request-parsing limits, installed as ``conf.d/zz-app.ini``
     - ``.dockerignore`` – excludes ``.git``, ``node_modules``, ``vendor``, ``public/build``,
       ``.env*`` (except ``.env.example``, which the build reads), log files, dev-server files,
       SQLite databases and local uploads from the build context
@@ -235,6 +240,9 @@ async def new_inertia(
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the dev containers start.
     """
+    if error := php_version_error(php_version):
+        raise HTTPException(status_code=422, detail=error)
+
     unknown = [f for f in auth_features if f not in AUTH_FEATURE_KEYS]
     if unknown:
         raise HTTPException(
