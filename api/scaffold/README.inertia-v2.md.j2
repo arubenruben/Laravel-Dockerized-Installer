@@ -37,6 +37,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker/php/fpm.conf` | php-fpm settings (leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
+| `tests/Feature/Deploy/DeployConfigTest.php` | Checks that the Docker files and Laravel's config still agree: variables, {% if queue != 'sync' %}queue timeouts, {% endif %}upload limits |
 | `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
@@ -249,6 +250,8 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
 {% endif %}{% if scheduler and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
+
+To use a new variable, add it to `x-app-environment` in both Compose files as well as to `config/`: otherwise it never reaches the app. `DeployConfigTest` fails when one is missing.
 
 Everything that is not required has a default. `.env.prod.example` and `.env.stage.example` list all these variables, with the secrets apart from the settings: use them as the checklist for the stack's environment variables in Portainer, or as the start of an env file. Keep the filled-in file on the deploy host or in your secret store, not in the repository.
 

@@ -9,6 +9,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import zipfile
 from pathlib import Path
 
@@ -852,6 +853,49 @@ def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, ho
         config.write_text(_RETENTION_CONFIG_HEAD + "\n    " + "\n\n    ".join(retention) + "\n\n];\n")
 
 
+_CONFIG_ENV_RE = re.compile(r"""\benv\(\s*['"]([A-Z][A-Z0-9_]*)['"]""")
+_COMPOSE_VARIABLE_RE = re.compile(r"^  ([A-Z][A-Z0-9_]*):", re.MULTILINE)
+
+
+def _write_deploy_config_test(project_dir: Path, templates: list[TemplateSpec], context: dict) -> None:
+    """
+    Give the project a test that its Docker files and Laravel config still agree.
+
+    Both start out right, but people edit them by hand afterwards, and a variable
+    missing from the stacks or a wrong timeout fails silently. The variables the
+    stacks leave out today go on a list in the test, so that it starts green and
+    only a new one needs a decision.
+
+    Has to run once ``config/`` is final and before the Pest conversion.
+    """
+    stacks = [
+        _jinja_env.get_template(spec[0]).render({**context, **spec[2]})
+        for spec in templates
+        if spec[1] in ("docker-compose.stage.yml", "docker-compose.prod.yml")
+    ]
+    if not stacks:
+        return  # v1 has no staging or production stack
+    passed = [
+        set(_COMPOSE_VARIABLE_RE.findall(re.split(r"\n(?=\S)", stack.split("\nx-app-environment:", 1)[1], maxsplit=1)[0]))
+        for stack in stacks
+    ]
+    read: set[str] = set()
+    for config in sorted((project_dir / "config").glob("*.php")):
+        read.update(_CONFIG_ENV_RE.findall(re.sub(r"(?m)^\s*//.*$", "", config.read_text())))
+    accepted = ", ".join(f"'{name}'" for name in sorted(read - set.intersection(*passed)))
+
+    test = project_dir / "tests" / "Feature" / "Deploy" / "DeployConfigTest.php"
+    test.parent.mkdir(parents=True, exist_ok=True)
+    test.write_text(
+        _jinja_env.get_template("DeployConfigTest.php.j2").render(
+            queue=context["queue"],
+            horizon=context["horizon"],
+            retry_after=f"{'REDIS' if context['queue'] == 'redis' else 'DB'}_QUEUE_RETRY_AFTER",
+            accepted_lines=textwrap.wrap(f"{accepted}," if accepted else "", width=100),
+        )
+    )
+
+
 def _split_lines(text: str) -> list[str]:
     """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
     lines = re.split(r"\r?\n", text)
@@ -1245,6 +1289,9 @@ def _build_inertia_project_zip_sync(
             env=env,
             timeout=300,
         )
+
+        # The config files are final now, and the Pest conversion comes next.
+        _write_deploy_config_test(project_dir, templates, {**context, "app_key": "", "app_slug": app_name})
 
         # ── 5b. Convert the kit's PHPUnit tests to Pest syntax ────────────────
         # Deliberately after chisel, as in ``laravel new --pest``: chisel prunes
