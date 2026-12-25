@@ -1,0 +1,41 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    # Wait before updating to a new release, so that a bad or compromised one is found first.
+    cooldown:
+      default-days: 5
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directories:
+      - /
+      - /api
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      python:
+        patterns: ["*"]
+
+  # The base images of the API. Those of the generated projects are templates (.j2), which
+  # Dependabot does not read.
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /api
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      docker:
+        patterns: ["*"]

@@ -37,6 +37,11 @@ REQUIRED = {
     "DB_PASSWORD": "db-secret",
     "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 # What Compose says after "is missing a value:" for each of them.
@@ -44,10 +49,21 @@ REQUIRED_MESSAGES = {
     "APP_KEY": "APP_KEY must be set",
     "APP_URL": "APP_URL must be set, e.g. https://app.example.com",
     "DB_PASSWORD": "DB_PASSWORD must be set",
-    "DB_ROOT_PASSWORD": "DB_ROOT_PASSWORD must be set",
     "REDIS_PASSWORD": "REDIS_PASSWORD must be set",
 }
+# Only production requires these: staging writes its emails to the log.
+PRODUCTION_MESSAGES = {
+    "MAIL_HOST": "MAIL_HOST must be set",
+    "MAIL_PORT": "MAIL_PORT must be set, e.g. 587 for STARTTLS or 465 for SMTPS",
+    "MAIL_USERNAME": "MAIL_USERNAME must be set",
+    "MAIL_PASSWORD": "MAIL_PASSWORD must be set",
+    "MAIL_FROM_ADDRESS": "MAIL_FROM_ADDRESS must be set",
+}
+PROD = "docker-compose.prod.yml"
 
+# Every MAIL_* key that Laravel's config/mail.php reads for the default mailer, `smtp` and the
+# sender. Without one of them in the stack, a value set on the host is silently ignored.
+# Left out because their defaults are fine: MAIL_URL, MAIL_TIMEOUT, MAIL_EHLO_DOMAIN.
 MAIL_KEYS = [
     "MAIL_MAILER",
     "MAIL_SCHEME",
@@ -153,14 +169,17 @@ def test_environment_carries_name_url_locale_and_mail_settings(client, stack):
     assert environment["APP_LOCALE"] == "${APP_LOCALE:-en}"
     assert environment["APP_FALLBACK_LOCALE"] == "${APP_FALLBACK_LOCALE:-en}"
     for key in MAIL_KEYS:
-        assert environment[key].startswith(f"${{{key}:-"), key
+        required = stack == PROD and key in PRODUCTION_MESSAGES
+        assert environment[key].startswith(f"${{{key}:{'?' if required else '-'}"), key
 
 
 @pytest.mark.parametrize("stack", STACKS)
-def test_mail_goes_to_the_log_until_it_is_configured(client, stack):
+def test_production_sends_mail_and_staging_logs_it_by_default(client, stack):
     environment = _compose(client, stack)["x-app-environment"]
 
-    assert environment["MAIL_MAILER"] == "${MAIL_MAILER:-log}"
+    assert environment["MAIL_MAILER"] == ("${MAIL_MAILER:-smtp}" if stack == PROD else "${MAIL_MAILER:-log}")
+    # The port depends on the provider, and hello@example.com is no sender for a real app.
+    assert stack != PROD or ("2525" not in environment["MAIL_PORT"] and "hello@" not in environment["MAIL_FROM_ADDRESS"])
     # The sender name follows APP_NAME, like Laravel's own default.
     assert environment["MAIL_FROM_NAME"] == "${MAIL_FROM_NAME:-${APP_NAME:-demo}}"
 
@@ -186,7 +205,9 @@ def test_database_containers_refuse_to_start_without_a_password(client, stack):
     postgres = _compose(client, stack, db="postgres")["services"]["db"]["environment"]
 
     assert mysql["MYSQL_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
-    assert mysql["MYSQL_ROOT_PASSWORD"] == "${DB_ROOT_PASSWORD:?DB_ROOT_PASSWORD must be set}"
+    # MySQL itself refuses to create a database without it, and never reads it again. Requiring it
+    # here would keep it among the deploy's variables for good.
+    assert mysql["MYSQL_ROOT_PASSWORD"] == "${DB_ROOT_PASSWORD:-}"
     assert postgres["POSTGRES_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
 
 
@@ -258,13 +279,24 @@ def test_config_fails_in_a_clean_shell_naming_a_missing_variable(client, tmp_pat
 
 
 @pytest.mark.parametrize("stack", STACKS)
-@pytest.mark.parametrize("missing", ["APP_KEY", "APP_URL", "DB_PASSWORD", "DB_ROOT_PASSWORD", "REDIS_PASSWORD"])
+@pytest.mark.parametrize("missing", ["APP_KEY", "APP_URL", "DB_PASSWORD", "REDIS_PASSWORD"])
 def test_config_names_the_one_variable_that_is_missing(client, tmp_path, stack, missing):
     env = {key: value for key, value in REQUIRED.items() if key != missing}
     result = _compose_config(tmp_path, _stack_text(client, stack, db="mysql", queue="redis"), env)
 
     assert result.returncode != 0
     assert f"required variable {missing} is missing a value: {REQUIRED_MESSAGES[missing]}" in result.stderr
+
+
+@pytest.mark.parametrize("missing", PRODUCTION_MESSAGES)
+def test_only_production_refuses_to_start_without_a_mail_server(client, tmp_path, missing):
+    env = {key: value for key, value in REQUIRED.items() if key != missing}
+
+    prod = _compose_config(tmp_path, _stack_text(client, PROD), env)
+    assert prod.returncode != 0
+    assert f"required variable {missing} is missing a value: {PRODUCTION_MESSAGES[missing]}" in prod.stderr
+    stage = _compose_config(tmp_path, _stack_text(client, "docker-compose.stage.yml"), env)
+    assert stage.returncode == 0, stage.stderr
 
 
 @pytest.mark.parametrize("stack", STACKS)
@@ -279,7 +311,7 @@ def test_config_succeeds_with_every_required_variable_and_both_services_match(
     services = json.loads(result.stdout)["services"]
     environment = services["app"]["environment"]
     assert environment["APP_URL"] == "https://app.example.com"
-    assert environment["MAIL_MAILER"] == "log"
+    assert environment["MAIL_MAILER"] == ("smtp" if stack == PROD else "log")
     assert environment["APP_NAME"] == "demo"
     if queue != "sync":
         assert services["worker"]["environment"] == environment

@@ -41,6 +41,11 @@ REQUIRED = {
     "DB_PASSWORD": "db-secret",
     "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 PROJECT_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")  # what Compose accepts
@@ -100,7 +105,7 @@ def test_stage_and_prod_render_the_deploy_template_with_extra_context():
         "docker-compose.prod.yml",
         {"deploy_env": "production", "env_suffix": "prod"},
     )
-    deploy_entries = [e for e in installer_service.INERTIA_SERVER_TEMPLATES_V2 if "deploy" in e[0]]
+    deploy_entries = [e for e in installer_service.INERTIA_SERVER_TEMPLATES_V2 if "inertia-deploy" in e[0]]
     assert len(deploy_entries) == 2
 
 
@@ -112,25 +117,37 @@ def test_entries_without_extra_context_still_render(client):
     assert any(name.endswith("/docker/nginx.conf") for name in names)
 
 
-def test_the_two_stacks_differ_only_in_environment_and_name_suffixes(client):
+def _without_mail(environment: dict) -> dict:
+    """Staging logs its emails, production sends them: MAIL_* and the log level differ on purpose."""
+    return {key: value for key, value in environment.items() if key != "LOG_LEVEL" and not key.startswith("MAIL_")}
+
+
+def test_the_two_stacks_differ_only_in_environment_mail_and_name_suffixes(client):
     archive = _get_project(client, db="mysql", queue="redis", horizon="false")
     stage = _text(archive, "docker-compose.stage.yml")
-    prod = _text(archive, "docker-compose.prod.yml")
-
     # `staging` first, since `stage` is a prefix of it; 8001 is the staging default port.
-    assert stage.replace("staging", "production").replace("stage", "prod").replace("8001", "8000") == prod
+    stage = yaml.safe_load(stage.replace("staging", "production").replace("stage", "prod").replace("8001", "8000"))
+    prod = _compose(archive, "docker-compose.prod.yml")
+
+    for stack in (stage, prod):
+        stack["x-app-environment"] = _without_mail(stack["x-app-environment"])
+        for service in stack["services"].values():
+            service["environment"] = _without_mail(service["environment"])
+        stack["x-background-service"]["environment"] = _without_mail(stack["x-background-service"]["environment"])
+    assert stage == prod
 
 
 @pytest.mark.parametrize("db", DBS)
 @pytest.mark.parametrize("queue", QUEUES)
-def test_app_env_is_the_only_environment_difference(client, db, queue):
+def test_app_env_is_the_only_other_environment_difference(client, db, queue):
     archive = _get_project(client, db=db, queue=queue)
     stage = _compose(archive, "docker-compose.stage.yml")["x-app-environment"]
     prod = _compose(archive, "docker-compose.prod.yml")["x-app-environment"]
 
     assert stage.pop("APP_ENV") == "staging"
     assert prod.pop("APP_ENV") == "production"
-    assert stage == prod
+    assert _without_mail(stage) == _without_mail(prod)
+    assert stage.keys() == prod.keys()
 
 
 # ── Separate Compose projects ────────────────────────────────────────────────
@@ -160,13 +177,13 @@ def test_stack_volume_names_carry_no_environment_suffix(client, stack, queue):
     assert not any(name.endswith(("_stage", "_prod")) for name in compose["volumes"])
 
 
-def test_stacks_have_distinct_container_names_and_default_ports(client):
+def test_containers_are_named_by_compose_and_default_ports_differ(client):
     archive = _get_project(client, db="mysql", queue="redis")
     stage = _compose(archive, "docker-compose.stage.yml")["services"]
     prod = _compose(archive, "docker-compose.prod.yml")["services"]
 
-    names = lambda services: {s["container_name"] for s in services.values()}  # noqa: E731
-    assert names(stage).isdisjoint(names(prod))
+    # A fixed name would allow one container per service; Compose's own names carry the project.
+    assert not any("container_name" in service for service in [*stage.values(), *prod.values()])
     # Same checkout, no APP_PORT: both must be able to start.
     assert stage["app"]["ports"] == ["${APP_PORT:-8001}:80"]
     assert prod["app"]["ports"] == ["${APP_PORT:-8000}:80"]
@@ -249,7 +266,7 @@ def test_readme_documents_both_deploy_paths_and_the_project_names(client):
 
 
 def test_readme_says_worker_reuses_the_image_only_when_there_is_a_worker(client):
-    with_worker = _text(_get_project(client, queue="redis"), "README.md")
+    with_worker = _text(_get_project(client, queue="redis", scheduler="false"), "README.md")
     without = _text(_get_project(client, queue="sync"), "README.md")
 
     assert "`worker` reuses it" in with_worker

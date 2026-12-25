@@ -141,7 +141,7 @@ def test_dev_worker_waits_for_vendor_then_listens(client):
     command = _compose(_get_project(client), "docker-compose.yml")["services"]["worker"]["command"]
 
     assert "until [ -f vendor/autoload.php ]" in command
-    assert "exec php artisan queue:listen --tries=1 --timeout=0" in command
+    assert "exec php artisan queue:listen --queue=default --tries=1 --timeout=0" in command
     assert command.index("vendor/autoload.php") < command.index("queue:listen")
 
 
@@ -211,9 +211,12 @@ def test_stack_worker_runs_queue_work_through_the_entrypoint_worker_mode(client,
         "php",
         "artisan",
         "queue:work",
+        "--queue=default",
         "--sleep=3",
         "--tries=3",
         "--max-time=3600",
+        "--timeout=${WORKER_TIMEOUT:-60}",
+        "--memory=${WORKER_MEMORY:-128}",
     ]
 
 
@@ -290,7 +293,7 @@ def test_sync_has_no_worker_and_no_redis_in_any_stack(client, stack, db):
     archive = _get_project(client, db=db, queue="sync")
     compose = _compose(archive, stack)
 
-    assert set(compose["services"]) <= {"app", "vite", "db"}
+    assert set(compose["services"]) <= {"app", "vite", "db", "scheduler"}
     assert compose["services"]["app"]["environment"]["QUEUE_CONNECTION"] == "sync"
     text = archive.read(ROOT + stack).decode()
     for leftover in ("worker", "redis", "REDIS", "WORKER_STOP_GRACE_PERIOD"):

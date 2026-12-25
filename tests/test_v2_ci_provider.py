@@ -41,6 +41,11 @@ STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 
@@ -155,12 +160,23 @@ def test_the_pipeline_is_valid_yaml_with_nothing_left_unrendered(client, provide
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_the_other_files_do_not_change_with_the_provider(client, provider):
-    shared = {"Dockerfile", "docker-compose.yml", "docker-compose.stage.yml", "docker-compose.prod.yml", ".dockerignore"}
+    shared = {"Dockerfile", "docker-compose.yml", ".dockerignore"}
     base = _get_project(client)
     with_ci = _get_project(client, ci_provider=provider)
 
     for name in shared:
         assert _text(with_ci, name) == _text(base, name), name
+
+
+@pytest.mark.parametrize("provider, example", [("github", "sha-1a2b3c4"), ("gitlab", "1a2b3c4d")])
+@pytest.mark.parametrize("stack", ["docker-compose.stage.yml", "docker-compose.prod.yml"])
+def test_the_stacks_only_run_an_image_that_was_named(client, stack, provider, example):
+    # The image comes from a registry, where a default such as `latest` changes under you.
+    archive = _get_project(client, ci_provider=provider)
+
+    image = yaml.safe_load(_text(archive, stack))["services"]["app"]["image"]
+    assert image == "${APP_IMAGE:-demo}:${IMAGE_TAG:?IMAGE_TAG must be set to a tag that CI pushed, e.g. %s}" % example
+    assert "| `IMAGE_TAG` | yes |" in _text(archive, "README.md")
 
 
 # ── GitHub Actions ───────────────────────────────────────────────────────────
@@ -390,6 +406,109 @@ def test_gitlab_tags_are_valid_docker_tags_for_awkward_branch_names(client):
     for arg in build:
         if arg.startswith(GITLAB_ENV["CI_REGISTRY_IMAGE"] + ":"):
             assert re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", arg.split(":", 1)[1]), arg
+
+
+# ── GitLab CI on a runner with the host's Docker socket ──────────────────────
+
+SOCKET = {"ci_provider": "gitlab", "gitlab_runner": "docker-socket"}
+SOCKET_PIPELINES = {
+    "default branch": (PIPELINES["default branch"], ["latest"]),
+    "develop": ({"CI_COMMIT_BRANCH": "develop", "CI_COMMIT_REF_SLUG": "develop"}, ["develop"]),
+    "tag": (PIPELINES["tag"], ["v1.2.3", "stable"]),
+}
+
+
+def _socket_pipeline(client: TestClient) -> str:
+    return _text(_get_project(client, **SOCKET), ".gitlab-ci.yml")
+
+
+@pytest.mark.parametrize("ci_provider", ["none", "github"])
+def test_the_runner_only_applies_to_gitlab(client, ci_provider):
+    response = client.get("/v2/new-inertia", params={**SOCKET, "ci_provider": ci_provider, "app_name": "demo"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "gitlab_runner=docker-socket requires ci_provider=gitlab."
+
+
+def test_the_default_runner_uses_docker_in_docker(client):
+    named = _text(_get_project(client, ci_provider="gitlab", gitlab_runner="dind"), ".gitlab-ci.yml")
+
+    assert named == _pipeline(client, "gitlab")
+    assert "docker-build" not in named
+
+
+def test_the_socket_pipeline_starts_no_daemon_of_its_own(client):
+    text = _socket_pipeline(client)
+
+    assert text.endswith("\n") and not text.endswith("\n\n") and "{%" not in text
+    assert "services" not in text
+    assert not re.search(r"DOCKER_(HOST|TLS|CERT)", text)
+
+
+def test_only_the_runner_with_the_socket_takes_the_build_jobs(client):
+    ci = yaml.safe_load(_socket_pipeline(client))
+
+    assert ci["variables"] == {"DOCKER_BUILD_RUNNER_TAG": "docker-build"}
+    assert _jobs(ci) == ["build:default-branch", "build:develop", "build:tag"]
+    for name in _jobs(ci):
+        assert _job(ci, name)["tags"] == ["$DOCKER_BUILD_RUNNER_TAG"], name
+
+
+@pytest.mark.parametrize("pipeline", SOCKET_PIPELINES)
+def test_the_socket_pipeline_only_tags_the_commit_locally(client, pipeline):
+    ci = yaml.safe_load(_socket_pipeline(client))
+    variables, moving_tags = SOCKET_PIPELINES[pipeline]
+    env = {**GITLAB_ENV, **variables, "IMAGE_NAME": GITLAB_ENV["CI_REGISTRY_IMAGE"]}
+    (name,) = _matching_jobs(ci, env)
+    job, commit = _job(ci, name), f"{env['IMAGE_NAME']}:abc12345"
+
+    (build,) = _docker_args(job, env, "build")
+    assert [build[i + 1] for i, arg in enumerate(build) if arg == "-t"] == [commit]
+    assert "--pull" in build  # the daemon keeps its base images, which would never be updated
+    assert [args[2] for args in _docker_args(job, env, "push")] == [commit]
+    # The moving tags are added in the registry, to the image that was pushed.
+    assert _docker_args(job, env, "buildx") == [
+        ["docker", "buildx", "imagetools", "create", "-t", f"{env['IMAGE_NAME']}:{tag}", commit] for tag in moving_tags
+    ]
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [PIPELINES["other branch"], {"CI_MERGE_REQUEST_IID": "7", "CI_COMMIT_REF_SLUG": "feature-add-login"}],
+    ids=["other branch", "merge request"],
+)
+def test_the_socket_runner_gets_no_job_it_would_leave_pending(client, variables):
+    # It is a protected runner: it takes no jobs of unprotected branches or merge requests.
+    ci = yaml.safe_load(_socket_pipeline(client))
+
+    assert _matching_jobs(ci, {**GITLAB_ENV, **variables}) == []
+
+
+def test_there_is_one_job_when_develop_is_the_default_branch(client):
+    ci = yaml.safe_load(_socket_pipeline(client))
+    env = {**GITLAB_ENV, "CI_DEFAULT_BRANCH": "develop", "CI_COMMIT_BRANCH": "develop"}
+
+    assert _matching_jobs(ci, env) == ["build:default-branch"]
+
+
+@pytest.mark.parametrize("runner", ["dind", "docker-socket"])
+def test_no_job_starts_containers(client, runner):
+    ci = yaml.safe_load(_text(_get_project(client, ci_provider="gitlab", gitlab_runner=runner), ".gitlab-ci.yml"))
+
+    for name in _jobs(ci):
+        script = "\n".join([*_job(ci, name).get("before_script", []), *_job(ci, name)["script"]])
+        assert not re.search(r"docker (container )?run|docker[ -]compose|docker (create|start)", script), name
+
+
+def test_readme_explains_how_to_set_up_the_socket_runner(client):
+    readme = _text(_get_project(client, **SOCKET), "README.md")
+    section = readme.split("\n## CI pipeline\n")[1].split("\n## ")[0]
+
+    for text in ("daemon that runs production", "rootless", "protected", "`docker-build`", "privileged = false", "builder prune"):
+        assert text in section, text
+    assert "docker:27-dind" not in readme and "with Docker-in-Docker" not in readme
+    default = _text(_get_project(client, ci_provider="gitlab"), "README.md")
+    assert "docker:27-dind" in default and "### The runners" not in default
 
 
 # ── Header comments ──────────────────────────────────────────────────────────

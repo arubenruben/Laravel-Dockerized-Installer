@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from main import app
 from services import github_service, installer_service
-from services.installer_service import _gitignore_env_docker, _merge_env, dotenv_quote
+from services.installer_service import _gitignore, _merge_env, dotenv_quote
 
 KIT_ENV = """\
 APP_NAME=Laravel
@@ -198,13 +198,13 @@ def test_merge_is_idempotent():
     assert _merge_env(once, overrides) == once
 
 
-# ── _gitignore_env_docker ────────────────────────────────────────────────────
+# ── _gitignore ────────────────────────────────────────────────────
 
 
 def test_gitignore_gets_the_entry_appended(tmp_path):
     (tmp_path / ".gitignore").write_text(KIT_GITIGNORE)
 
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text() == KIT_GITIGNORE + ".env.docker\n"
 
@@ -212,8 +212,8 @@ def test_gitignore_gets_the_entry_appended(tmp_path):
 def test_gitignore_entry_is_added_once(tmp_path):
     (tmp_path / ".gitignore").write_text(KIT_GITIGNORE)
 
-    _gitignore_env_docker(tmp_path)
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text().splitlines().count(".env.docker") == 1
 
@@ -223,7 +223,7 @@ def test_gitignore_is_left_alone_when_the_file_is_listed(tmp_path, existing):
     content = f"/vendor\n{existing}\n.env\n"
     (tmp_path / ".gitignore").write_text(content)
 
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text() == content
 
@@ -231,13 +231,13 @@ def test_gitignore_is_left_alone_when_the_file_is_listed(tmp_path, existing):
 def test_gitignore_entry_goes_on_its_own_line_when_the_file_lacks_a_final_newline(tmp_path):
     (tmp_path / ".gitignore").write_text("/vendor")
 
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text() == "/vendor\n.env.docker\n"
 
 
 def test_gitignore_is_created_when_missing(tmp_path):
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text() == ".env.docker\n"
 
@@ -245,7 +245,7 @@ def test_gitignore_is_created_when_missing(tmp_path):
 def test_gitignore_does_not_take_a_similar_name_for_the_entry(tmp_path):
     (tmp_path / ".gitignore").write_text(".env.docker.bak\n# .env.docker\n")
 
-    _gitignore_env_docker(tmp_path)
+    _gitignore(tmp_path, ".env.docker")
 
     assert (tmp_path / ".gitignore").read_text().endswith("\n.env.docker\n")
 
@@ -344,7 +344,9 @@ def test_special_characters_in_the_app_name_are_escaped(client, path):
 def test_env_docker_is_git_ignored_once(client, path):
     gitignore = _text(_get_inertia(client, path), ".gitignore")
 
-    assert gitignore == KIT_GITIGNORE + ".env.docker\n"
+    # v2 projects also have example files for the env files of staging and production.
+    deploy = ".env.stage\n.env.prod\n" if path.startswith("/v2") else ""
+    assert gitignore == KIT_GITIGNORE + ".env.docker\n" + deploy
     assert gitignore.splitlines().count(".env.docker") == 1
 
 

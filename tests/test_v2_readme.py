@@ -42,7 +42,7 @@ COSMETIC_VARIANTS = [
     {"install_boost": "true"},
     {"locale": "pt_BR"},
     {"max_upload_mb": "1024"},
-    {"php_version": "8.2"},
+    {"php_version": "8.5"},
     {"app_port": "9090"},
     {"auth_features": ["2fa", "passkeys"]},
     {"app_name": "Café & Co / Ünï | 100%"},
@@ -296,7 +296,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
 
     for name, service in dev.items():
         _, image, dev_cell, _ = rows[name]
-        ports = [str(port).split(":")[0] for port in service.get("ports", [])]
+        ports = [re.search(r"(\d+)}?:\d+$", str(port)).group(1) for port in service.get("ports", [])]
         # The dev column names every published host port, and says so only when there is one.
         assert all(port in dev_cell for port in ports), (name, ports, dev_cell)
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)
@@ -304,7 +304,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         if "build" in service:
             assert dockerfile.startswith("FROM php:8.3-fpm-alpine\n")
             assert "php:8.3-fpm-alpine" in image
-        elif name == "worker":
+        elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
         elif name == "vite":
             assert image.startswith(f"{service['image']},") and service["image"] == "php:8.3-cli-alpine"
@@ -323,7 +323,11 @@ def test_the_readme_no_longer_claims_a_node_image_or_an_unconditional_redis(clie
 
 # ── The variable table matches the staging/production stacks ──────────────────
 
-LIMIT_VARIABLE = re.compile(r"(APP|WORKER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
+LIMIT_VARIABLE = re.compile(r"(APP|WORKER|SCHEDULER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
+
+
+# Production does not start without a mail server; staging writes its emails to the log.
+MAIL_REQUIRED = {"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS"}
 
 
 def _placeholders(compose_text: str) -> tuple[set[str], set[str]]:
@@ -342,7 +346,9 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     archive = _get_project(client, **_combo(db, queue, horizon, proxy))
     rows = _table_rows(_text(archive, "README.md"), "### Environment variables")
     documented = {name for row in rows for name in re.findall(r"`(<?[A-Z][A-Z0-9_<>]*)`", row[0])}
-    documented_required = {name for row in rows if row[1] == "yes" for name in re.findall(r"`([A-Z_]+)`", row[0])}
+    documented_required = {
+        name for row in rows if row[1] in ("yes", "production") for name in re.findall(r"`([A-Z_]+)`", row[0])
+    }
 
     referenced, required = set(), set()
     for stack in STACKS:
@@ -357,14 +363,10 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     assert documented == referenced - covered_by_the_limits_row
     assert documented_required == required
     assert required == {"APP_KEY", "APP_URL"} | ({"DB_PASSWORD"} if db != "sqlite" else set()) | (
-        {"DB_ROOT_PASSWORD"} if db == "mysql" else set()
-    ) | ({"REDIS_PASSWORD"} if queue == "redis" else set())
-
-
-def _env_example(readme: str) -> str:
-    """The minimal env file the README shows under the variable table."""
-    section = _section(readme, "### Environment variables")
-    return re.search(r"```bash\n(.*?)```", section, re.DOTALL).group(1)
+        {"REDIS_PASSWORD"} if queue == "redis" else set()
+    ) | MAIL_REQUIRED
+    assert [row[1] for row in rows if "`DB_ROOT_PASSWORD`" in row[0]] == (["first deploy"] if db == "mysql" else [])
+    assert not MAIL_REQUIRED & _placeholders(_text(archive, "docker-compose.stage.yml"))[1]
 
 
 def _compose_config(tmp_path, readme_stack: str, env_file_text: str | None, *args: str, env=None, dot_env=None):
@@ -390,38 +392,21 @@ def _compose_config(tmp_path, readme_stack: str, env_file_text: str | None, *arg
 
 
 @pytest.mark.parametrize("stack", STACKS)
-@pytest.mark.parametrize(("db", "queue"), [("mysql", "redis"), ("postgres", "database"), ("sqlite", "sync")])
-def test_the_readmes_env_file_is_exactly_what_the_stacks_require(client, tmp_path, stack, db, queue):
-    archive = _get_project(client, **_combo(db, queue, False, None))
-    example = _env_example(_text(archive, "README.md"))
-    compose = _text(archive, stack)
-
-    ok = _compose_config(tmp_path, compose, example)
-    assert ok.returncode == 0, ok.stderr
-
-    # Drop any one line and Compose refuses to start: nothing in the example is superfluous.
-    lines = example.splitlines()
-    assert lines
-    for index, line in enumerate(lines):
-        without = "\n".join(lines[:index] + lines[index + 1 :])
-        result = _compose_config(tmp_path, compose, without)
-        assert result.returncode != 0, f"{line.split('=')[0]} is not required, but the README lists it"
-        assert "required variable" in result.stderr
-
-
-@pytest.mark.parametrize("stack", STACKS)
 def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stack):
     archive = _get_project(client, db="mysql", queue="redis", app_port="9090")
     compose = _text(archive, stack)
     project_env = _text(archive, ".env")
     everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n"
+    everything += "".join(f"{name}=x\n" for name in sorted(MAIL_REQUIRED - {"MAIL_PASSWORD"})) + "MAIL_PASSWORD=x\n"
 
     # The generated `.env` is read when no --env-file is given, and its dev values satisfy the guards
     # for APP_KEY, APP_URL and DB_PASSWORD. DB_ROOT_PASSWORD and REDIS_PASSWORD are not in it.
     result = _compose_config(tmp_path, compose, None, dot_env=project_env)
     assert result.returncode != 0
-    assert re.search(r"required variable (DB_ROOT_PASSWORD|REDIS_PASSWORD) is missing", result.stderr), result.stderr
-    partial = _compose_config(tmp_path, compose, None, dot_env=project_env + "DB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n")
+    assert re.search(r"required variable \w+ is missing", result.stderr), result.stderr
+    partial = _compose_config(
+        tmp_path, compose, None, dot_env=project_env + "\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
+    )
     assert partial.returncode == 0, partial.stderr
     assert "APP_URL: http://localhost:9090" in partial.stdout
 
@@ -470,7 +455,9 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
     assert [line for line in section.splitlines() if line.startswith("### ")] == [
         "### Configuration",
         "### Environment variables",
+        "### Email",
         "### Deploying",
+        "### Deploying with Portainer",
         "### Commands after a deploy",
         "### Frontend variables (`VITE_*`)",
     ]

@@ -59,13 +59,41 @@ docker compose exec app bash
 docker compose exec app php artisan migrate
 ```
 
+The container also runs the migrations every time it starts. If one fails, the container exits with the migration's error and Docker starts it again, so look for the **first** failure in `docker compose logs app`: {% if db != 'postgres' %}what the migration did before it failed is not undone, so later runs can stop on a different error, such as "table already exists"{% else %}that is the one to fix{% endif %}.
+
+### Environment variables in development
+
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request.
+{% if install_boost %}
+
+## Laravel Boost
+
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so run its installer once, with the containers running, and pick them:
+
+```bash
+docker compose exec app php artisan boost:install
+```
+
+The MCP server it registers is started by the agent with `php artisan boost:mcp`, which needs PHP on your machine. Without it, change that command in the agent's MCP configuration (e.g. `.mcp.json`) to `docker compose exec -T app php artisan boost:mcp`.
+{% endif %}
+
+## Security updates
+
+PHP is part of the image, so a security update only arrives when the image is rebuilt from a newer base image. Set the release in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service in `docker-compose.yml`, then:
+
+```bash
+docker compose build --pull   # without --pull, Docker reuses the base image it already has
+docker compose up -d
+docker compose exec app php -v
+```
+
 ## Stack
 
 | Service | Image | Host port |
 |---|---|---|
 | app | php:{{ php_version }}-cli-alpine | {{ app_port }} |
 | vite | node:20-alpine | 5173 |
-{% if db == 'mysql' %}| db | mysql:8.0 | 3306 |
+{% if db == 'mysql' %}| db | mysql:8.4 | 3306 |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | 5432 |
 {% endif %}| redis | redis:7-alpine | 6379 |
 

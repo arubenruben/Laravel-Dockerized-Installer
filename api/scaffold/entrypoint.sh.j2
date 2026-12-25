@@ -12,26 +12,16 @@ composer install --optimize-autoloader --no-interaction --no-progress --no-ansi
 mkdir -p database
 touch database/database.sqlite
 
+{% else %}
+{% set run_as = "" %}
+{% include "wait-for-db.sh.j2" %}
+
+{% endif %}
 # ── 3. Run migrations ────────────────────────────────────────────────────────
+# Once per start: if one fails, its own error is the last thing in the log.
 echo "==> Running database migrations..."
 php artisan migrate --force --no-interaction
 
-{% else %}
-# ── 2 & 3. Wait for the database, then migrate ───────────────────────────────
-echo "==> Waiting for the database to be ready..."
-MAX_RETRIES=30
-ATTEMPT=0
-until php artisan migrate --force --no-interaction; do
-    ATTEMPT=$((ATTEMPT + 1))
-    if [ "$ATTEMPT" -ge "$MAX_RETRIES" ]; then
-        echo "ERROR: Database not reachable after ${MAX_RETRIES} attempts. Exiting."
-        exit 1
-    fi
-    echo "    Not ready yet, retrying in 3 s... (${ATTEMPT}/${MAX_RETRIES})"
-    sleep 3
-done
-
-{% endif %}
 # ── 4. Wait for the Vite dev server to come up ───────────────────────────────
 echo "==> Waiting for the Vite dev server..."
 MAX_RETRIES=60
@@ -46,4 +36,7 @@ until [ -f public/hot ]; do
 done
 
 echo "==> Starting Laravel development server..."
-exec php artisan serve --host=0.0.0.0 --port=8000
+# Without --no-reload, `artisan serve` hides the container's environment from web
+# requests, which then only see .env, while the worker and `docker compose exec`
+# do get the variables docker-compose.yml sets.
+exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload

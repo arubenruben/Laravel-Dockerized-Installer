@@ -15,3 +15,17 @@ post_max_size = {{ post_max_mb }}M
 
 ; PHP's default (128M) is tight for image processing and large Inertia payloads.
 memory_limit = 256M
+
+; No PHP version in the responses (X-Powered-By).
+expose_php = Off
+
+; Defence in depth against CVE-2026-109619 (state left over from one request
+; reaching the next one served by the same php-fpm worker), on top of the patched
+; base image. Upload progress runs on any multipart request, even without a
+; session, and Laravel does not use it.
+session.upload_progress.enabled = 0
+
+; Limits on what a request can make PHP parse before the app runs: the nesting
+; depth of its fields (default 64) and their number (the default, made explicit).
+max_input_nesting_level = 32
+max_input_vars = 1000
