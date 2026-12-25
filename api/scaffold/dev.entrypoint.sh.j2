@@ -51,4 +51,7 @@ until [ -f public/hot ]; do
 done
 
 echo "==> Starting Laravel development server..."
-exec php artisan serve --host=0.0.0.0 --port=8000
+# Without --no-reload, `artisan serve` hides the container's environment from web
+# requests, which then only see .env, while the worker and `docker compose exec`
+# do get the variables docker-compose.yml sets.
+exec php artisan serve --host=0.0.0.0 --port=8000 --no-reload
