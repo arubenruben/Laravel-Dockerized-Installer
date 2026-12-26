@@ -40,7 +40,7 @@ LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
     "/new-inertia",
     summary="Download a Docker-ready Laravel + Inertia.js project zip (php-fpm + nginx, with stage/prod stacks)",
     description=(
-        "Runs `laravel new` **on the server**, installs all dependencies, and returns a "
+        "Creates a Laravel starter kit project **on the server**, installs all dependencies, and returns a "
         "complete Laravel + Inertia.js project zip ready for Docker.\n\n"
         "The generated image runs **php-fpm + nginx** (per Laravel's deployment recommendations), "
         "builds frontend assets and installs Composer dependencies at image build time, "
@@ -50,7 +50,7 @@ LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
         "unzip <archive>.zip && cd <app-name>\n"
         "docker compose up --build\n"
         "```\n\n"
-        "> **Note:** This request runs `laravel new` server-side and may take "
+        "> **Note:** The project is created during the request, which may take "
         "up to a few minutes."
     ),
     response_description="A zip archive containing a fully scaffolded Laravel + Inertia.js project with Docker files.",
@@ -78,15 +78,15 @@ async def new_inertia(
     starter_kit: Literal["react", "vue", "livewire", "livewire-class-components"] = Query(
         default="react",
         description=(
-            "Inertia.js starter kit. Maps directly to the `laravel new` CLI flag: "
-            "`--react`, `--vue`, `--livewire`, or `--livewire-class-components`."
+            "Laravel starter kit, one of those that `laravel new` offers."
         ),
     ),
     auth_provider: Literal["laravel", "workos"] = Query(
         default="laravel",
         description=(
             "Authentication provider. `laravel` uses Laravel's built-in auth (Breeze). "
-            "`workos` integrates WorkOS AuthKit."
+            "`workos` integrates WorkOS AuthKit: it needs an account there, and can't be combined "
+            "with `auth_features` or with the `livewire-class-components` kit."
         ),
     ),
     teams: bool = Query(
@@ -109,7 +109,8 @@ async def new_inertia(
         description=(
             "Authentication features to enable. Repeat the parameter for multiple values. "
             "Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, "
-            "`password-confirmation`. Defaults to none selected."
+            "`password-confirmation`. Defaults to none selected. Without `registration`, the project gets "
+            "the command `php artisan users:create`, which emails a link to choose a password."
         ),
     ),
     # ── Shared Docker parameters ─────────────────────────────────────────────
@@ -202,6 +203,14 @@ async def new_inertia(
             "Requires `scheduler=true`."
         ),
     ),
+    mailpit: bool = Query(
+        default=True,
+        description=(
+            "Add Mailpit to the dev stack: it keeps every email the app sends and shows it at "
+            "`http://localhost:8025`, without an account or an internet connection. With `false`, "
+            "emails go to `storage/logs/laravel.log`. Staging and production never get it."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -223,13 +232,13 @@ async def new_inertia(
     app_name: str = Query(
         default="my-app",
         description=(
-            "Application name passed to `laravel new` and used as the project directory. "
+            "Name of the application and of its project directory. "
             "Spaces are replaced with hyphens."
         ),
     ),
 ):
     """
-    Runs ``laravel new`` on the server with the requested options, then returns a
+    Creates a starter kit project on the server with the requested options, then returns a
     **complete, ready-to-run** zip archive.
 
     The archive contains the full Laravel project plus:
@@ -238,7 +247,7 @@ async def new_inertia(
       installs Composer dependencies at build time, serves via nginx + php-fpm
     - ``docker-compose.yml`` – dev stack: app (``php artisan serve``) + **vite** (dev server on a PHP CLI image
       with Node.js) + **worker** (``queue:listen``, or ``php artisan horizon`` when ``horizon=true``; none when
-      ``queue=sync``) + db (+ redis when ``queue=redis``), app on ``app_port``, Vite on 5173
+      ``queue=sync``) + db (+ redis when ``queue=redis``, + **mailpit** unless ``mailpit=false``), app on ``app_port``, Vite on 5173
     - ``docker-compose.stage.yml`` / ``docker-compose.prod.yml`` – nginx + php-fpm stacks built
       from the same Dockerfile, no source bind mount or Vite sidecar, secrets via env vars, plus
       a **worker** (``queue:work``, or ``php artisan horizon`` when ``horizon=true``; run as
@@ -268,6 +277,17 @@ async def new_inertia(
         raise HTTPException(
             status_code=422,
             detail=f"Unknown auth_features: {unknown}. Valid values: {sorted(AUTH_FEATURE_KEYS)}",
+        )
+
+    if auth_provider == "workos" and auth_features:
+        raise HTTPException(
+            status_code=422,
+            detail="auth_features can't be combined with auth_provider=workos: WorkOS handles the login.",
+        )
+    if starter_kit == "livewire-class-components" and (auth_provider == "workos" or teams):
+        raise HTTPException(
+            status_code=422,
+            detail="The livewire-class-components kit has no WorkOS or teams version. Use starter_kit=livewire.",
         )
 
     if horizon and queue != "redis":
@@ -305,6 +325,7 @@ async def new_inertia(
         "teams": teams,
         "testing_framework": testing_framework,
         "install_boost": install_boost,
+        "mailpit": mailpit,
         "telescope": telescope,
         "auth_features": auth_features,
     }

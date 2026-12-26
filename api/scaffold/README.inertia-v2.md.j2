@@ -17,7 +17,8 @@ docker compose up --build
 App: `http://localhost:{{ app_port }}`  
 Vite dev server: `http://localhost:5173`{% if horizon %}  
 Horizon dashboard: `http://localhost:{{ app_port }}/horizon`{% endif %}{% if telescope %}  
-Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
+Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}{% if mailpit %}  
+Mailpit, with every email the app sends: `http://localhost:8025`{% endif %}
 
 > **This archive is fully ready to use.** The project was created with `laravel new`
 > on the server — an `APP_KEY` is already set in `.env` and all Docker files are
@@ -28,17 +29,18 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | File / Folder | Purpose |
 |---|---|
 | `app/`, `config/`, `routes/`, … | Full Laravel project source |
-| `Dockerfile` | PHP {{ php_version }}-fpm image; builds assets and installs dependencies at build time, serves via nginx + php-fpm |
-| `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %} |
+| `Dockerfile` | PHP {{ php_version }}-fpm image, built in stages: `dev` for development, and the one staging and production run, with the dependencies and built assets but without Node.js or Composer. It serves via nginx + php-fpm |
+| `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %}{% if mailpit %} + Mailpit{% endif %} |
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit, FastCGI header buffers and request log |
-| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
-| `docker/php/fpm.conf` | php-fpm settings (leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
+| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits, OPcache and `expose_php`; installed as `conf.d/zz-app.ini` |
+| `docker/php/fpm.conf` | php-fpm settings (number of processes; leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
-| `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
+| `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), caches config, routes, events and views, wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and the caches and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `tests/Feature/Deploy/DeployConfigTest.php` | Checks that the Docker files and Laravel's config still agree: variables, {% if queue != 'sync' %}queue timeouts, {% endif %}upload limits |
-| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
+{% if user_command %}| `app/Console/Commands/CreateUser.php` | `php artisan users:create`, and its test; see [Logging in](#logging-in) |
+{% endif %}| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, caches, SQLite databases and local uploads out of the image |
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
@@ -62,7 +64,41 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 {% endif %}{% if telescope %}| Laravel Telescope | yes (dev only) |
 {% endif %}
 
-## Useful commands
+{% if auth_provider == 'workos' %}## Logging in
+
+[WorkOS](https://workos.com) handles the login, so nobody can log in before the app is connected to it:
+
+1. In the WorkOS dashboard, create an application, or use the one of its staging environment. Add `http://localhost:{{ app_port }}/authenticate` to its redirect URIs.
+2. Put its client ID and API key in `.env`, as `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`, and run `docker compose restart app`.
+
+Staging and production need the same two variables, and `<APP_URL>/authenticate` as a redirect URI. Use another WorkOS environment for production than for the rest: each has its own users and keys.
+
+{% elif user_command %}## Logging in
+
+The app has no registration page, so create the first account yourself:
+
+```bash
+# development
+docker compose exec app php artisan users:create --email=you@example.com
+
+# production, once the stack is up
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan users:create --email=you@example.com
+```
+
+It emails a link to choose a password, which works once and expires after 60 minutes. Until then nobody can log in to the account.
+
+| Option | Effect |
+|---|---|
+| `--name="Ana Silva"` | The person's name, otherwise asked for |
+| `--print` | Shows the link instead of emailing it. Staging{% if not mailpit %} and development always do{% else %} always does{% endif %}, since emails only go to the log there |
+| `--interactive` | Asks for the password in a hidden prompt instead of sending a link, for your own account |
+| `--resend` | Sends a new link to an account that exists already, the way back in for someone locked out. The previous link stops working |
+
+For an account that exists already, the command changes nothing unless you pass `--resend`. It takes no password from an option or a variable, where one would stay behind, so never add one to `.env` or the stack. In Portainer, run `php artisan users:create` in the console of the `app` container, as the user `www-data`.
+
+Every account and link leaves a log line with the user's id, the system user and the host. In staging and production the command's log goes to your terminal, not to the container's output.
+
+{% endif %}## Useful commands
 
 ```bash
 # Stop containers
@@ -76,6 +112,9 @@ docker compose exec app bash
 
 # Run migrations
 docker compose exec app php artisan migrate
+
+# Run the tests, which use their own in-memory database (see phpunit.xml)
+docker compose exec app php artisan test
 {% if queue != 'sync' %}
 
 # Tail the queue worker
@@ -93,6 +132,12 @@ A variable set in `docker-compose.yml` (`environment:`) wins over the same varia
 ### The database from your machine
 
 A database client on this machine connects to `127.0.0.1`, port {{ 5432 if db == 'postgres' else 3306 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 5433 if db == 'postgres' else 3307 }}` in `.env`, then `docker compose up -d`.
+{%- endif %}
+{%- if mailpit %}
+
+### Email in development
+
+Every email the app sends lands in Mailpit, at `http://localhost:8025`, and nowhere else: no account is needed, and after the first start no internet connection either. The emails are gone once its container is removed. To see how the app copes with a mail server that is down, run `docker compose stop mailpit`. If the port is taken, choose another one: `MAILPIT_PORT=8026` in `.env`, then `docker compose up -d`.
 {%- endif %}
 
 ## Queue
@@ -236,12 +281,16 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 | `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
-{% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
+| `HIDE_FROM_SEARCH_ENGINES` | no | `false` | Set it to `true` to keep the deploy out of search results; see [Search engines](#search-engines) |
+{% if auth_provider == 'workos' %}| `WORKOS_CLIENT_ID`, `WORKOS_API_KEY` | yes | — | The application in the WorkOS dashboard that handles the login; see [Logging in](#logging-in) |
+| `WORKOS_REDIRECT_URL` | no | `<APP_URL>/authenticate` | Where WorkOS sends people after the login. It has to be one of the application's redirect URIs |
+{% endif %}{% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
 {% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
+| `PHP_FPM_MAX_CHILDREN` | no | `10` | Requests `app` handles at the same time; see [Caches and PHP processes](#caches-and-php-processes) |
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` | production | staging: `127.0.0.1`, `2525`, none, none, `hello@example.com` | The mail server, the account there and the sender; see [Email](#email) |
 | `MAIL_MAILER` | no | `smtp` (production), `log` (staging) | How the app sends email |
 | `MAIL_SCHEME`, `MAIL_FROM_NAME` | no | chosen by the port, the app's name | See [Email](#email) |
@@ -258,7 +307,7 @@ Everything that is not required has a default. `.env.prod.example` and `.env.sta
 
 ### Email
 
-The app emails password-reset links and, depending on its options, verification links and codes. Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
+{% if auth_provider == 'workos' %}WorkOS sends the emails of the login, and the app sends its own. {% else %}The app emails password-reset links and, depending on its options, verification links and codes. {% endif %}Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
 
 Staging writes emails to the log instead, at level `debug`: read them with `docker compose -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
 
@@ -287,8 +336,8 @@ For images from a registry, give each one its own tag, such as the commit, rathe
 
 Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path (pasting the file only works once `build: .` is removed from `app` and the image comes from a registry), and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
 
-- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
-- **Settings:** `APP_URL`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, `APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry, and any other optional variable you want to change.
+- **Secrets:** `APP_KEY`{% if auth_provider == 'workos' %}, `WORKOS_API_KEY`{% endif %}{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
+- **Settings:** `APP_URL`,{% if auth_provider == 'workos' %} `WORKOS_CLIENT_ID`,{% endif %} `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, `APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry, and any other optional variable you want to change.
 
 Never add:
 
@@ -304,6 +353,9 @@ If someone may have read the variables, replace the secrets:
 {%- if queue == 'redis' %}
 - `REDIS_PASSWORD`: change it in Portainer and redeploy.
 {%- endif %}
+{%- if auth_provider == 'workos' %}
+- `WORKOS_API_KEY`: create a new one in the WorkOS dashboard, change it in Portainer and redeploy, then delete the old one.
+{%- endif %}
 - `MAIL_PASSWORD`: create a new one at the mail provider.
 
 ### Commands after a deploy
@@ -312,13 +364,19 @@ If someone may have read the variables, replace the secrets:
 
 If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ {'mysql': 'MySQL', 'mariadb': 'MariaDB', 'sqlite': 'SQLite'}[db] }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
 
-Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
+Nothing else runs for you: seeding, creating the first account{% if user_command %} (see [Logging in](#logging-in)){% endif %} and similar one-off tasks are yours to run once the stack is up, against the running container:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan <command>
 ```
 
 Output such as a generated password appears only in your terminal, and nothing in the entrypoint runs these commands, so it never lands in a persisted deploy log.
+
+### Caches and PHP processes
+
+Each container caches the config, routes, events and views when it starts (`php artisan optimize`), and PHP keeps the compiled code in memory without checking the files again. So a changed variable or file takes effect in a new container, which `up -d` creates, not after editing a file inside a running one. In the code, read a variable with `config()`, and use `env()` only in the files in `config/`. In development nothing is cached, and an edited file takes effect on the next request.
+
+`app` handles `PHP_FPM_MAX_CHILDREN` requests at the same time, and others wait. All of them share the container's memory limit, and one request may use up to 256 MB (`memory_limit` in `docker/php/app.ini`), although most use a small part of that. Raise `APP_MEM_LIMIT` along with it if the app does memory-heavy work, such as resizing images. The lowest value is 3.
 
 ### Frontend variables (`VITE_*`)
 
@@ -385,6 +443,12 @@ With `SECURITY_HEADERS=true`, `app/Http/Middleware/SecurityHeaders.php` adds the
 A header that the response sets itself is kept. To show a response in a frame on one of the app's own pages, such as a PDF preview, return `SecurityHeaders::allowSameOriginFraming($response)`. Files that nginx serves straight from `public/` (assets, `storage/`) do not pass through Laravel and do not get these headers. There is no script or style policy: add one once you have checked it against your pages.
 
 Switching them on or off needs no new image: set the variable in `.env` and run `docker compose restart app` in development, or set it in the env file of a deploy and run its `up -d` again. Browsers that have received `Strict-Transport-Security` keep to https for a year, even after you switch it off.
+
+## Search engines
+
+An internal app, or a staging environment, should not show up in search results. With `HIDE_FROM_SEARCH_ENGINES=true`, nginx sends `X-Robots-Tag: noindex, nofollow` with every response, files and error pages included, and search engines leave them out. It is **off by default** and needs no new image: set it in the env file of a deploy and run its `up -d` again.
+
+Leave `public/robots.txt` as it is. A search engine that may not open a page never sees the header, and can still list the address if another site links to it. The header only asks: whoever has the address can open the app, so what is not public still needs a login.
 
 ## Security updates
 
@@ -528,7 +592,8 @@ The services of each stack, as the Compose files define them:
 {% if queue != 'sync' %}| worker | same image as app | yes | yes |
 {% endif %}{% if scheduler %}| scheduler | same image as app | yes | yes |
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
-{% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
+{% if mailpit %}| mailpit | axllent/mailpit:v1.35.1 | host port 8025, from this machine only | no |
+{% endif %}{% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
 {% elif db == 'mariadb' %}| db | mariadb:12.3 | host port 3306, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |

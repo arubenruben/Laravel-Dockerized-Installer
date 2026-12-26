@@ -13,6 +13,13 @@ public/storage
 # during `npm run build`, so it must stay in the build context.
 !.env.example
 storage/logs/*.log
+# Caches of the development app: its config, compiled views, sessions and the packages
+# that `composer install --no-dev` leaves out of the image.
+bootstrap/cache/*.php
+storage/framework/cache/data/*
+storage/framework/sessions/*
+storage/framework/testing
+storage/framework/views/*.php
 database/*.sqlite*
 # Uploads live on a volume in staging/production. Never bake a developer's local
 # uploads into the image.

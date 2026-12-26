@@ -29,3 +29,12 @@ session.upload_progress.enabled = 0
 ; depth of its fields (default 64) and their number (the default, made explicit).
 max_input_nesting_level = 32
 max_input_vars = 1000
+
+; Keep the compiled code in memory. In staging and production PHP never checks whether a
+; file changed (PHP_OPCACHE_VALIDATE_TIMESTAMPS=0 in the Dockerfile), since a deploy
+; replaces the container. In development it checks on every request.
+opcache.validate_timestamps = ${PHP_OPCACHE_VALIDATE_TIMESTAMPS}
+opcache.revalidate_freq = 0
+opcache.memory_consumption = 128
+opcache.interned_strings_buffer = 16
+opcache.max_accelerated_files = 20000

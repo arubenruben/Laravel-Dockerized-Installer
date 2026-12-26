@@ -220,7 +220,7 @@ def test_exactly_one_service_builds_in_every_stack(client, stack, db, queue):
 def test_dev_stack_builds_one_image_and_the_worker_reuses_it(client):
     services = _compose(_get_project(client, queue="redis"), "docker-compose.yml")["services"]
 
-    assert services["app"]["build"] == "."
+    assert services["app"]["build"] == {"context": ".", "target": "dev"}
     assert services["app"]["image"] == "demo-dev"
     assert services["worker"]["image"] == "demo-dev"
     assert services["worker"]["pull_policy"] == "never"

@@ -15,12 +15,13 @@ from services import installer_service
 
 DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 EXAMPLES = {stack: f".env.{stack.split('.')[1]}.example" for stack in DEPLOY_STACKS}
-SECRETS = {"APP_KEY", "DB_PASSWORD", "REDIS_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD", "APP_PREVIOUS_KEYS"}
+SECRETS = {"APP_KEY", "DB_PASSWORD", "REDIS_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD", "APP_PREVIOUS_KEYS", "WORKOS_API_KEY"}
 PROJECTS = [
     {"db": "mysql", "queue": "redis", "horizon": "true"},
     {"db": "postgres", "queue": "database", "locale": "pt"},
     {"db": "postgres", "queue": "redis", "app_name": "It's \"my\" app"},
     {"db": "sqlite", "queue": "sync", "scheduler": "false", "proxy_network": "proxy-net"},
+    {"auth_provider": "workos"},
 ]
 
 project = pytest.mark.parametrize("params", PROJECTS)

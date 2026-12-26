@@ -1,0 +1,24 @@
+[project]
+name = "laravel-dockerized-installer"
+version = "1.0.0"
+description = "Generates Docker-ready Laravel projects on demand."
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi[standard]~=0.138.0",
+    "pydantic~=2.13.4",
+    "httpx~=0.28.1",
+    "jinja2~=3.1.6",
+    "psutil~=7.2.2",
+]
+
+[dependency-groups]
+dev = ["pytest~=8.4"]
+
+# An application, not a library: nothing to build or install.
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+# The app's imports are rooted at api/ (e.g. ``from services import ...``).
+pythonpath = ["api"]
+testpaths = ["tests"]

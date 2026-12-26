@@ -34,7 +34,7 @@
 # The project's generated .env is read this way too, so its dev values (a localhost
 # APP_URL{% if db != 'sqlite' %}, DB_PASSWORD=secret{% endif %}) apply until you override them.
 #
-# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
+# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if auth_provider == 'workos' %}, WORKOS_CLIENT_ID, WORKOS_API_KEY{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
 # MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS. Everything else has a default.{% else %}.
 # Everything else has a default, e.g. mail goes to the log (MAIL_MAILER=log) until
 # you configure MAIL_*.{% endif %}
@@ -90,6 +90,13 @@ x-app-environment: &app-environment
   APP_PREVIOUS_KEYS: ${APP_PREVIOUS_KEYS:-}
   # Base URL of every link the app generates; the request's Host header is not used.
   APP_URL: ${APP_URL:?APP_URL must be set, e.g. https://app.example.com}
+{%- if auth_provider == 'workos' %}
+  # The application in the WorkOS dashboard that handles the login. Its redirect URI has
+  # to be the last of these three.
+  WORKOS_CLIENT_ID: ${WORKOS_CLIENT_ID:?WORKOS_CLIENT_ID must be set}
+  WORKOS_API_KEY: ${WORKOS_API_KEY:?WORKOS_API_KEY must be set}
+  WORKOS_REDIRECT_URL: ${WORKOS_REDIRECT_URL:-${APP_URL}/authenticate}
+{%- endif %}
   # Whose X-Forwarded-* headers the app believes. Empty means the private ranges in
   # config/trustedproxy.php; set it if the proxy connects from a public address.
   TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
@@ -101,6 +108,10 @@ x-app-environment: &app-environment
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
   # `true` makes the app add security headers to every response (config/security.php).
   SECURITY_HEADERS: ${SECURITY_HEADERS:-false}
+  # `true` asks search engines not to list any page or file of this deploy.
+  HIDE_FROM_SEARCH_ENGINES: ${HIDE_FROM_SEARCH_ENGINES:-false}
+  # The most requests `app` handles at the same time. Raise APP_MEM_LIMIT with it.
+  PHP_FPM_MAX_CHILDREN: ${PHP_FPM_MAX_CHILDREN:-10}
   # The image has no .env, so without these config/app.php would fall back to `en`.
   # `{{ locale }}` is the locale the project was generated with; set either variable at deploy time to change it.
   APP_LOCALE: ${APP_LOCALE:-{{ locale }}}

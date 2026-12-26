@@ -1,0 +1,204 @@
+<?php
+
+namespace Tests\Feature\Console;
+
+use App\Models\User;
+use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Validation\Rules\Password as PasswordRule;
+use RuntimeException;
+use Tests\TestCase;
+
+class CreateUserTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->withoutVite();
+
+        // With the tests' own mailer, `array`, the command prints every link.
+        config(['mail.default' => 'smtp']);
+        Notification::fake();
+    }
+
+    public function test_it_creates_an_account_and_emails_a_link(): void
+    {
+        $this->artisan('users:create', ['--email' => 'Ana@Example.com', '--no-interaction' => true])
+            ->doesntExpectOutputToContain('reset-password')
+            ->assertSuccessful();
+
+        $user = User::sole();
+        $this->assertSame('ana@example.com', $user->email);
+        $this->assertSame('ana', $user->name);
+        $this->assertNull($user->email_verified_at);
+        Notification::assertSentTo($user, ResetPassword::class);
+    }
+
+    public function test_the_link_sets_the_password_only_once(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--no-interaction' => true])->assertSuccessful();
+
+        $token = Notification::sent(User::sole(), ResetPassword::class)->sole()->token;
+        $form = [
+            'token' => $token,
+            'email' => 'ana@example.com',
+            'password' => 'First-password-1',
+            'password_confirmation' => 'First-password-1',
+        ];
+
+        $this->get(route('password.reset', ['token' => $token, 'email' => 'ana@example.com']))->assertOk();
+        $this->post(route('password.update'), $form)->assertSessionHasNoErrors();
+        $this->assertTrue(Hash::check('First-password-1', User::sole()->password));
+
+        $this->post(route('password.update'), [
+            ...$form,
+            'password' => 'Second-password-2',
+            'password_confirmation' => 'Second-password-2',
+        ])->assertSessionHasErrors('email');
+        $this->assertTrue(Hash::check('First-password-1', User::sole()->password));
+    }
+
+    public function test_the_link_expires(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--no-interaction' => true])->assertSuccessful();
+
+        $token = Notification::sent(User::sole(), ResetPassword::class)->sole()->token;
+        $this->travel(config()->integer('auth.passwords.users.expire') + 1)->minutes();
+
+        $this->assertFalse(Password::tokenExists(User::sole(), $token));
+    }
+
+    public function test_it_prints_the_link_instead_when_asked(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--print' => true, '--no-interaction' => true])
+            ->expectsOutputToContain(url('reset-password'))
+            ->assertSuccessful();
+
+        Notification::assertNothingSent();
+    }
+
+    public function test_it_prints_the_link_when_emails_only_go_to_the_log(): void
+    {
+        config(['mail.default' => 'log']);
+
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--no-interaction' => true])
+            ->expectsOutputToContain(url('reset-password'))
+            ->assertSuccessful();
+
+        Notification::assertNothingSent();
+    }
+
+    public function test_a_second_run_changes_nothing(): void
+    {
+        $user = User::factory()->create(['email' => 'ana@example.com', 'name' => 'Ana']);
+
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--name' => 'Other', '--no-interaction' => true])
+            ->expectsOutputToContain('nothing changed')
+            ->assertSuccessful();
+
+        $this->assertSame('Ana', User::sole()->name);
+        $this->assertSame($user->password, User::sole()->password);
+        Notification::assertNothingSent();
+    }
+
+    public function test_resend_replaces_the_previous_link(): void
+    {
+        $user = User::factory()->create(['email' => 'ana@example.com']);
+        $old = Password::createToken($user);
+
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--resend' => true, '--no-interaction' => true])
+            ->assertSuccessful();
+
+        $new = Notification::sent($user, ResetPassword::class)->sole()->token;
+        $this->assertTrue(Password::tokenExists($user, $new));
+        $this->assertFalse(Password::tokenExists($user, $old));
+    }
+
+    public function test_resend_does_not_create_an_account(): void
+    {
+        $this->artisan('users:create', ['--email' => 'typo@example.com', '--resend' => true, '--no-interaction' => true])
+            ->assertFailed();
+
+        $this->assertSame(0, User::count());
+    }
+
+    public function test_nothing_is_kept_when_the_email_cannot_be_sent(): void
+    {
+        Notification::shouldReceive('send')->andThrow(new RuntimeException('mail server is down'));
+
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--no-interaction' => true])
+            ->expectsOutputToContain('mail server is down')
+            ->assertFailed();
+
+        $this->assertSame(0, User::count());
+    }
+
+    public function test_interactive_asks_for_the_password_and_sends_no_link(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--name' => 'Ana', '--interactive' => true])
+            ->expectsQuestion('Password', 'A-long-password-1')
+            ->expectsQuestion('Password again', 'A-long-password-1')
+            ->doesntExpectOutputToContain('A-long-password-1')
+            ->assertSuccessful();
+
+        $this->assertTrue(Hash::check('A-long-password-1', User::sole()->password));
+        Notification::assertNothingSent();
+    }
+
+    public function test_interactive_refuses_a_weak_password(): void
+    {
+        PasswordRule::defaults(fn (): PasswordRule => PasswordRule::min(12));
+
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--name' => 'Ana', '--interactive' => true])
+            ->expectsQuestion('Password', 'short')
+            ->assertFailed();
+
+        $this->assertSame(0, User::count());
+    }
+
+    public function test_interactive_needs_a_terminal(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--interactive' => true, '--no-interaction' => true])
+            ->assertFailed();
+
+        $this->assertSame(0, User::count());
+    }
+
+    public function test_it_needs_a_valid_email(): void
+    {
+        $this->artisan('users:create', ['--no-interaction' => true])->expectsOutputToContain('--email')->assertFailed();
+        $this->artisan('users:create', ['--email' => 'ana', '--no-interaction' => true])->assertFailed();
+
+        $this->assertSame(0, User::count());
+    }
+
+    public function test_the_log_says_who_did_it_but_not_the_link(): void
+    {
+        $log = Log::spy();
+
+        Artisan::call('users:create', ['--email' => 'ana@example.com', '--print' => true, '--no-interaction' => true]);
+
+        $log->shouldHaveReceived('info')->twice()->withArgs(
+            fn (string $message, array $context): bool => array_keys($context) === ['user_id', 'os_user', 'host']
+                && $context['user_id'] === User::sole()->id
+                && ! str_contains($message, 'http')
+        );
+    }
+{%- if teams %}
+
+    public function test_the_account_has_a_personal_team(): void
+    {
+        $this->artisan('users:create', ['--email' => 'ana@example.com', '--no-interaction' => true])->assertSuccessful();
+
+        $this->assertTrue(User::sole()->currentTeam->is_personal);
+    }
+{%- endif %}
+}
