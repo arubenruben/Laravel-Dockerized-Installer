@@ -226,6 +226,8 @@ docker compose up --build
 
 Swagger UI: `http://localhost:8000/docs`
 
+The list of Laravel releases that `/v1/release` offers is fetched from GitHub in the background and refreshed every 6 hours. If GitHub cannot be reached, everything else works, and `/v1/release` answers `503` until the list arrives.
+
 ### Limits
 
 Generating a project (`/v1/new-inertia`, `/v2/new-inertia`) runs Composer and npm on the server for a minute or more, so it is limited. The other endpoints are not. Set these variables to change the limits:
