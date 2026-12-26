@@ -160,13 +160,13 @@ def test_stack_volume_names_carry_no_environment_suffix(client, stack, queue):
     assert not any(name.endswith(("_stage", "_prod")) for name in compose["volumes"])
 
 
-def test_stacks_have_distinct_container_names_and_default_ports(client):
+def test_containers_are_named_by_compose_and_default_ports_differ(client):
     archive = _get_project(client, db="mysql", queue="redis")
     stage = _compose(archive, "docker-compose.stage.yml")["services"]
     prod = _compose(archive, "docker-compose.prod.yml")["services"]
 
-    names = lambda services: {s["container_name"] for s in services.values()}  # noqa: E731
-    assert names(stage).isdisjoint(names(prod))
+    # A fixed name would allow one container per service; Compose's own names carry the project.
+    assert not any("container_name" in service for service in [*stage.values(), *prod.values()])
     # Same checkout, no APP_PORT: both must be able to start.
     assert stage["app"]["ports"] == ["${APP_PORT:-8001}:80"]
     assert prod["app"]["ports"] == ["${APP_PORT:-8000}:80"]

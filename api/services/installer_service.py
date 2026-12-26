@@ -509,6 +509,26 @@ def _configure_root_url(project_dir: Path) -> None:
     _patch_boot_with_url_facade(project_dir, _FORCE_ROOT_URL_SNIPPET, marker="forceRootUrl")
 
 
+_HORIZON_QUEUE_RE = re.compile(r"'queue' => \['default'\]")
+
+
+def _configure_horizon_queues(project_dir: Path, queues: list[str]) -> None:
+    """
+    Make Horizon's supervisor process ``queues`` instead of only ``default``.
+
+    Raises when it cannot: jobs on a queue no supervisor watches wait forever, without an error.
+    """
+    if queues == ["default"]:
+        return
+    config = project_dir / "config" / "horizon.php"
+    original = config.read_text() if config.is_file() else ""
+    value = ", ".join(f"'{queue}'" for queue in queues)
+    patched, count = _HORIZON_QUEUE_RE.subn(f"'queue' => [{value}]", original)
+    if not count:
+        raise RuntimeError("Could not find the supervisor's queue in config/horizon.php.")
+    config.write_text(patched)
+
+
 # Matches the entry whether ``telescope:install`` wrote it fully qualified
 # (``App\Providers\TelescopeServiceProvider::class,``) or a starter kit
 # imports the class and lists it bare.
@@ -925,6 +945,7 @@ def _build_inertia_project_zip_sync(
                 env=env,
                 timeout=60,
             )
+            _configure_horizon_queues(project_dir, context.get("worker_queues", "default").split(","))
 
         # ── 3e. Laravel Boost (dev only) ──────────────────────────────────────
         # Only the package: ``boost:install`` configures the AI agents it finds on

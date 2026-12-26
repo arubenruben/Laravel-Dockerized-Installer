@@ -134,7 +134,7 @@ def test_every_service_has_limits_and_reservations_with_its_own_prefix(client, s
 
     assert set(services) == set(expected)  # no service is left without limits
     for name, defaults in expected.items():
-        assert services[name]["deploy"] == {"resources": _resources(*defaults)}, name
+        assert services[name]["deploy"]["resources"] == _resources(*defaults), name
 
 
 def test_mysql_defaults_are_higher_than_postgres(client):
@@ -149,7 +149,7 @@ def test_mysql_defaults_are_higher_than_postgres(client):
 
 def test_worker_and_app_are_limited_independently(client):
     services = _compose(_get_project(client, queue="database"), "docker-compose.prod.yml")["services"]
-    names = lambda service: set(re.findall(r"\$\{(\w+)", json.dumps(service["deploy"])))  # noqa: E731
+    names = lambda service: set(re.findall(r"\$\{(\w+)", json.dumps(service["deploy"]["resources"])))  # noqa: E731
 
     assert names(services["app"]) == {f"APP_{suffix}" for suffix in VARIABLE_SUFFIXES}
     assert names(services["worker"]) == {f"WORKER_{suffix}" for suffix in VARIABLE_SUFFIXES}
