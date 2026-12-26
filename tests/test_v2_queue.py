@@ -348,7 +348,9 @@ def _fake_commands(tmp_path) -> dict[str, str]:
     bin_dir.mkdir()
     for name in ("su-exec", "php", "find", "chown", "php-fpm", "nginx"):
         fake = bin_dir / name
-        fake.write_text(f'#!/bin/sh\necho "{name} $*"\n')
+        # In a container, the watcher around php-fpm ends together with nginx.
+        end = 'kill -9 "$PPID"\n' if name == "php-fpm" else ""
+        fake.write_text(f'#!/bin/sh\necho "{name} $*"\n{end}')
         fake.chmod(0o755)
     return {"PATH": f"{bin_dir}:/bin:/usr/bin"}
 

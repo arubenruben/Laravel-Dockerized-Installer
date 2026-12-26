@@ -186,7 +186,9 @@ def _fake_commands(tmp_path: Path) -> str:
     bin_dir.mkdir()
     for name in ("su-exec", "php", "find", "chown", "php-fpm", "nginx"):
         fake = bin_dir / name
-        fake.write_text(f'#!/bin/sh\necho "{name} $*"\n')
+        # In a container, the watcher around php-fpm ends together with nginx.
+        end = 'kill -9 "$PPID"\n' if name == "php-fpm" else ""
+        fake.write_text(f'#!/bin/sh\necho "{name} $*"\n{end}')
         fake.chmod(0o755)
     return str(bin_dir)
 
@@ -247,7 +249,8 @@ def test_web_mode_migrates_as_www_data_then_starts_php_fpm_and_nginx(client, tmp
     lines = _boot(client, tmp_path, db="mysql").stdout.splitlines()
 
     migrate = lines.index("su-exec www-data php artisan migrate --force --no-interaction")
-    assert lines.index(CHOWN_MISMATCHED) < migrate < lines.index("php-fpm -D") < lines.index('nginx -g daemon off;')
+    assert lines.index(CHOWN_MISMATCHED) < migrate < lines.index("nginx -g daemon off;")
+    assert migrate < lines.index("php-fpm -F")
     assert not any(line.startswith("php artisan migrate") for line in lines)
 
 

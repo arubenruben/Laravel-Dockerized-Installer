@@ -86,7 +86,9 @@ def _boot(client, tmp_path, path, db, *, connect_after=1, migration_error=""):
         "php": FAKE_PHP,
         "su-exec": '#!/bin/sh\nshift\nexec "$@"\n',
         "nginx": '#!/bin/sh\necho serve >> "$LOG"\n',
-        **{name: "#!/bin/sh\n" for name in ("composer", "sleep", "find", "chown", "php-fpm")},
+        # In a container, the watcher around php-fpm ends together with nginx.
+        "php-fpm": '#!/bin/sh\nkill -9 "$PPID"\n',
+        **{name: "#!/bin/sh\n" for name in ("composer", "sleep", "find", "chown")},
     }
     for name, content in stubs.items():
         (bin_dir / name).write_text(content)

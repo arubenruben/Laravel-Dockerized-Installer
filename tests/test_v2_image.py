@@ -111,7 +111,9 @@ def _boot(client, tmp_path, *args: str) -> list[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in ("su-exec", "php", "find", "chown", "php-fpm", "nginx"):
-        (bin_dir / name).write_text(f'#!/bin/sh\necho "{name} $*|$APP_CONFIG_CACHE|$LOG_STDERR_STREAM"\n')
+        # In a container, the watcher around php-fpm ends together with nginx.
+        end = 'kill -9 "$PPID"\n' if name == "php-fpm" else ""
+        (bin_dir / name).write_text(f'#!/bin/sh\necho "{name} $*|$APP_CONFIG_CACHE|$LOG_STDERR_STREAM"\n{end}')
         (bin_dir / name).chmod(0o755)
     (tmp_path / "public").mkdir()
     (tmp_path / "entrypoint.sh").write_text(_files(client, db="mysql")["docker/prod.entrypoint.sh"])

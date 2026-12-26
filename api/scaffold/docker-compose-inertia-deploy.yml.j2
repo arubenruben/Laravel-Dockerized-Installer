@@ -75,6 +75,10 @@ x-service-defaults: &service-defaults
   # root and only ever drop privileges.
   security_opt:
     - no-new-privileges:true
+  # Of root's privileges, keep those that preparing the files, switching to another user
+  # and stopping that user's processes need.
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
   # Docker's default keeps every line forever. This caps each container at 5 files of 10 MB.
   logging:
     driver: json-file
@@ -223,6 +227,8 @@ services:
 {% endif %}
     <<: [*app-image, *service-defaults]
     build: .
+    # The same, and listening on port 80.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, NET_BIND_SERVICE, SETGID, SETUID]
 {%- if proxy_network %}
     # No published port: the reverse proxy on the `{{ proxy_network }}` network reaches this
     # container at http://{{ app_slug }}-{{ env_suffix }}:80, the alias below. Not at `app`: Compose registers

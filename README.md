@@ -164,6 +164,7 @@ In the Docker files:
 
 - **nginx and PHP:** `client_max_body_size`, `upload_max_filesize` and `post_max_size` follow `max_upload_mb`, and the FastCGI header buffers are 16k so several `Set-Cookie` headers do not cause `502 upstream sent too big header`. PHP's `memory_limit` is 256M, and session upload progress, which Laravel does not use, is off.
 - **Uploads are not code:** nginx only passes `index.php` to PHP and answers `404` for any other PHP file, such as one that a user uploads to `public/storage`.
+- **Crashes and privileges:** when php-fpm or nginx ends, the container stops and Docker starts it again. Every container keeps only the root privileges it needs, and cannot gain others.
 - **Storage:** uploads (and the SQLite database, with `db=sqlite`) live in named volumes, shared by `app` and `worker`. On every boot the entrypoint recreates `storage/`, gives `www-data` ownership and creates the `public/storage` link; it also runs the migrations.
 - **Worker:** runs as `www-data` and gets `WORKER_STOP_GRACE_PERIOD` (default `90s`) to finish its job when stopped (`SIGTERM`, with an init process, so Horizon stops gracefully too); `QUEUE_WORKERS` sets how many run side by side; it starts once `app` is healthy, i.e. migrations have run.
 - **Configuration:** `APP_ENV`, `APP_DEBUG=false` and every runtime setting come from the environment; `APP_KEY`, `APP_URL` and the database and Redis passwords are required, and Compose refuses to start without them, or with the development `.env`, which it reads when `--env-file` is forgotten.

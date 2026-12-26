@@ -45,6 +45,10 @@ def test_no_deployed_service_can_gain_privileges(client, stack, params):
         assert service["security_opt"] == ["no-new-privileges:true"], name
         assert service["restart"] == "unless-stopped", name
         assert "image" in service, name
+        # Root keeps what it needs to prepare the files and switch to another user.
+        needed = {"CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID"}
+        assert service["cap_drop"] == ["ALL"], name
+        assert set(service["cap_add"]) == needed | ({"NET_BIND_SERVICE"} if name == "app" else set()), name
 
 
 @pytest.mark.parametrize("db, port", PORTS.items())
