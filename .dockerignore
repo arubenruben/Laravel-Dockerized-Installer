@@ -1,0 +1,8 @@
+# Only what the image needs, so that no local file (.git, .venv, .env) gets into it.
+*
+!pyproject.toml
+!uv.lock
+!api
+api/.env*
+**/__pycache__
+**/.laravel_versions_cache.json

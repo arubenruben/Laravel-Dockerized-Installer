@@ -164,9 +164,8 @@ def test_the_generated_readme_lists_the_minimum_of_every_branch(client):
 # ── The installer's own image and README ─────────────────────────────────────
 
 
-@pytest.mark.parametrize("dockerfile", ["Dockerfile", "api/Dockerfile"])
-def test_the_api_image_refuses_to_build_on_an_unpatched_php(dockerfile):
-    text = (REPO / dockerfile).read_text()
+def test_the_api_image_refuses_to_build_on_an_unpatched_php():
+    text = (REPO / "Dockerfile").read_text()
 
     assert f'version_compare(PHP_VERSION, "{MINIMUM_PHP_RELEASES["8.4"]}", "<")' in text
 

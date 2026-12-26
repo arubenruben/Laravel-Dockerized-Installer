@@ -43,7 +43,7 @@ async def download(
         default=8080,
         ge=1024,
         le=65535,
-        description="Host port mapped to Nginx port 80 in docker-compose.yml",
+        description="Host port of the app",
     ),
     db: Literal["sqlite", "postgres", "mariadb", "mysql"] = Query(
         default="sqlite",
@@ -59,12 +59,11 @@ async def download(
     then renders and injects Docker scaffold files:
 
     - `Dockerfile` – PHP `php_version`-cli image (default: the first 8.4 release with the latest security fixes)
-    - `docker-compose.yml` – app + the chosen database, exposed on `app_port` (default: 8080)
-    - `docker/nginx/default.conf` – Nginx virtual host
-    - `.env.docker` – pre-filled environment variables for Docker
+    - `docker-compose.yml` – app (`php artisan serve`) + the chosen database, exposed on `app_port` (default: 8080)
+    - `.env` – ready for Docker, with a backup copy in `.env.docker`
+    - `README.md` – how to run it
 
-    All parameters have defaults — just pick a `version` for a quick start.  
-    Run `cp .env.docker .env && docker compose up --build` to get started.
+    Only `version` is required. Run `docker compose up --build` to get started.
     """
     if error := php_version_error(php_version):
         raise HTTPException(

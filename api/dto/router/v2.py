@@ -40,7 +40,7 @@ LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
     "/new-inertia",
     summary="Download a Docker-ready Laravel + Inertia.js project zip (php-fpm + nginx, with stage/prod stacks)",
     description=(
-        "Runs `laravel new` **on the server**, installs all dependencies, and returns a "
+        "Creates a Laravel starter kit project **on the server**, installs all dependencies, and returns a "
         "complete Laravel + Inertia.js project zip ready for Docker.\n\n"
         "The generated image runs **php-fpm + nginx** (per Laravel's deployment recommendations), "
         "builds frontend assets and installs Composer dependencies at image build time, "
@@ -50,7 +50,7 @@ LOCALE_PATTERN = r"^[a-z]{2,3}(_[A-Z]{2})?$"
         "unzip <archive>.zip && cd <app-name>\n"
         "docker compose up --build\n"
         "```\n\n"
-        "> **Note:** This request runs `laravel new` server-side and may take "
+        "> **Note:** The project is created during the request, which may take "
         "up to a few minutes."
     ),
     response_description="A zip archive containing a fully scaffolded Laravel + Inertia.js project with Docker files.",
@@ -78,8 +78,7 @@ async def new_inertia(
     starter_kit: Literal["react", "vue", "livewire", "livewire-class-components"] = Query(
         default="react",
         description=(
-            "Inertia.js starter kit. Maps directly to the `laravel new` CLI flag: "
-            "`--react`, `--vue`, `--livewire`, or `--livewire-class-components`."
+            "Laravel starter kit, one of those that `laravel new` offers."
         ),
     ),
     auth_provider: Literal["laravel", "workos"] = Query(
@@ -223,13 +222,13 @@ async def new_inertia(
     app_name: str = Query(
         default="my-app",
         description=(
-            "Application name passed to `laravel new` and used as the project directory. "
+            "Name of the application and of its project directory. "
             "Spaces are replaced with hyphens."
         ),
     ),
 ):
     """
-    Runs ``laravel new`` on the server with the requested options, then returns a
+    Creates a starter kit project on the server with the requested options, then returns a
     **complete, ready-to-run** zip archive.
 
     The archive contains the full Laravel project plus:

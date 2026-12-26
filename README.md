@@ -16,18 +16,16 @@ Every endpoint runs entirely on the server — the returned zip only requires `d
 
 ## Requirements
 
-- Python ≥ 3.11
+- [uv](https://docs.astral.sh/uv/), which installs Python 3.14 and the dependencies
 - Docker + Docker Compose
 - **PHP ≥ 8.4 + Composer** — required on the API server for `/v2/new-inertia`
-- **Node.js ≥ 20 + npm** — required on the API server for `/v2/new-inertia`
+- **Node.js ≥ 22 + npm** — required on the API server for `/v2/new-inertia`
 
-> When running the API via its `Dockerfile`, PHP, Composer, Node.js, and the Laravel
-> installer are installed automatically inside the image.
+> The API's Docker image contains all of this: PHP 8.4, Composer and Node.js 26.
 
 ```bash
 cd api
-pip install -r requirements.txt
-uvicorn main:app --reload
+uv run uvicorn main:app --reload
 ```
 
 Swagger UI available at `http://localhost:8000/docs`.
@@ -171,15 +169,21 @@ In the Docker files:
 
 ## Running the API with Docker
 
-A `docker-compose.yml` is included at the root of this repository. The image
-bundles PHP 8.4, Composer, Node.js 20, and the Laravel installer so every
-endpoint can run `laravel new` / scaffold logic entirely inside the container.
+A `docker-compose.yml` is included at the root of this repository. The image contains
+PHP 8.4, Composer and Node.js 26, so projects are generated entirely inside the container.
 
 ```bash
-docker compose up --build
+docker compose up
 ```
 
 Swagger UI: `http://localhost:8000/docs`
+
+This runs the published image. To build and run your own copy instead:
+
+```bash
+docker build --target api -t laravel-installer .
+docker run --rm -p 8000:8000 laravel-installer
+```
 
 The list of Laravel releases that `/v1/release` offers is fetched from GitHub in the background and refreshed every 6 hours. If GitHub cannot be reached, everything else works, and `/v1/release` answers `503` until the list arrives.
 
@@ -190,7 +194,7 @@ Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for
 | Variable | Default | Effect |
 |---|---|---|
 | `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time, by all clients together. While that many are running, another request gets a `503` |
-| `GENERATION_RATE_LIMIT` | `0`; `5` on the Hugging Face Space, set in the root `Dockerfile` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
+| `GENERATION_RATE_LIMIT` | `0`; `5` on the Hugging Face Space, set in the `Dockerfile` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
@@ -220,14 +224,15 @@ The API image is never rebuilt on a schedule. To bring in Debian's PHP security 
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+uv run pytest
 ```
+
+`uv.lock` fixes the version of every dependency. After changing a dependency in `pyproject.toml`, run `uv lock` and commit the lock file: the image does not build when the two don't match. `uv lock --upgrade` moves every dependency to its latest allowed version.
 
 The tests replace Composer and npm with stubs, so they need neither. To check that a real project still builds, start the API and generate one:
 
 ```bash
-cd api && uvicorn main:app --port 8000
+cd api && uv run uvicorn main:app --port 8000
 sh tests/smoke.sh http://localhost:8000 'starter_kit=vue&db=sqlite&queue=sync'   # in another terminal
 ```
 
@@ -238,6 +243,8 @@ The script needs Docker and takes a minute or two. Nothing runs it or the tests 
 ## Project structure
 
 ```
+Dockerfile                         The API's image: target `api` (ghcr.io) and target `space` (Hugging Face)
+pyproject.toml, uv.lock            Python version, dependencies and their exact versions
 api/
 ├── main.py                        FastAPI application entry point
 ├── dto/router/
@@ -251,7 +258,7 @@ api/
 └── scaffold/
     ├── Dockerfile.j2              Dockerfile for standard releases
     ├── docker-compose.yml.j2      Compose file for standard releases
-    ├── wait-for-db.sh.j2          Waits for the database; included by both entrypoints
+    ├── wait-for-db.sh.j2          Waits for the database; included by both v2 entrypoints
     ├── README.docker.md.j2        README template for standard releases
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
