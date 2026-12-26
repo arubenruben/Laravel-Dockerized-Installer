@@ -176,7 +176,7 @@ def test_dev_app_still_waits_for_the_database(client, db):
 
 
 def test_dev_app_has_no_dependencies_with_sqlite_and_the_database_queue(client):
-    services = _compose(_get_project(client, db="sqlite", queue="database"), "docker-compose.yml")["services"]
+    services = _compose(_get_project(client, db="sqlite", queue="database", mailpit="false"), "docker-compose.yml")["services"]
 
     assert "depends_on" not in services["app"]
 
@@ -293,7 +293,7 @@ def test_sync_has_no_worker_and_no_redis_in_any_stack(client, stack, db):
     archive = _get_project(client, db=db, queue="sync")
     compose = _compose(archive, stack)
 
-    assert set(compose["services"]) <= {"app", "vite", "db", "scheduler"}
+    assert set(compose["services"]) <= {"app", "vite", "db", "scheduler", "mailpit"}
     assert compose["services"]["app"]["environment"]["QUEUE_CONNECTION"] == "sync"
     text = archive.read(ROOT + stack).decode()
     for leftover in ("worker", "redis", "REDIS", "WORKER_STOP_GRACE_PERIOD"):

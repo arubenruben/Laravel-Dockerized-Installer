@@ -585,6 +585,35 @@ def _configure_security_headers(project_dir: Path) -> None:
 _STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
 
 
+_PHPUNIT_ENV_RE = re.compile(r"<env (?=name=)")
+
+
+def _isolate_tests(project_dir: Path) -> None:
+    """
+    Make the settings in ``phpunit.xml`` win over the variables of the dev container.
+
+    PHPUnit's ``<env>``, even with ``force``, sets ``$_ENV``, but Laravel reads ``$_SERVER``
+    first, and there Compose's variables are. So the tests ran on the development database, and
+    ``RefreshDatabase`` emptied it. ``<server>`` sets ``$_SERVER``.
+    """
+    config = project_dir / "phpunit.xml"
+    if not config.is_file():
+        return
+    original = config.read_text()
+    patched = _PHPUNIT_ENV_RE.sub("<server ", original)
+    if patched == original:
+        logger.warning("phpunit.xml has no <env> entries: check that the tests don't use the development database.")
+        return
+    config.write_text(
+        patched.replace(
+            "<php>",
+            "<php>\n        <!-- <server>, not <env>: only this wins over the variables docker-compose.yml sets,"
+            "\n             and without it the tests empty the development database. -->",
+            1,
+        )
+    )
+
+
 def _configure_stderr_log_stream(project_dir: Path) -> None:
     """
     Let ``LOG_STDERR_STREAM`` choose where the ``stderr`` log channel writes to.
@@ -965,6 +994,21 @@ def _write_deploy_config_test(project_dir: Path, templates: list[TemplateSpec], 
     )
 
 
+def _write_user_command(project_dir: Path, *, teams: bool) -> None:
+    """
+    Give a project without a registration page the ``users:create`` command, and its test.
+
+    Has to run once chisel is done, and before the Pest conversion.
+    """
+    for template, path in (
+        ("CreateUser.php.j2", "app/Console/Commands/CreateUser.php"),
+        ("CreateUserTest.php.j2", "tests/Feature/Console/CreateUserTest.php"),
+    ):
+        target = project_dir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_jinja_env.get_template(template).render(teams=teams))
+
+
 def _split_lines(text: str) -> list[str]:
     """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
     lines = re.split(r"\r?\n", text)
@@ -1015,6 +1059,21 @@ def _gitignore(project_dir: Path, *names: str) -> None:
         return
     separator = "" if not content or content.endswith("\n") else "\n"
     gitignore.write_text(content + separator + "".join(f"{name}\n" for name in missing))
+
+
+def _format_code(project_dir: Path, env: dict) -> None:
+    """Run the kit's own formatters over the patched files, as chisel does in the other kits."""
+    _run(["composer", "lint"], cwd=project_dir, env=env, timeout=120)
+    package_json = project_dir / "package.json"
+    if package_json.is_file() and "check:fix" in json.loads(package_json.read_text()).get("scripts", {}):
+        # The check resolves imports, and those of the routes are generated files.
+        _run(
+            ["php", "artisan", "wayfinder:generate", "--with-form", "--no-interaction"],
+            cwd=project_dir,
+            env=env,
+            timeout=60,
+        )
+        _run(["npm", "run", "check:fix"], cwd=project_dir, env=env, timeout=120)
 
 
 def _build_env() -> dict[str, str]:
@@ -1152,6 +1211,7 @@ def _build_inertia_project_zip_sync(
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
        sculpts the project according to the requested auth features (default: none).
+       Skipped with ``auth_provider == "workos"``, whose kits have no such command.
        For Pest, the remaining PHPUnit tests are then converted with
        ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
     6. Read the generated APP_KEY; render and write Docker scaffold files.
@@ -1347,6 +1407,7 @@ def _build_inertia_project_zip_sync(
         _remove_preload_link_headers(project_dir)
         _configure_security_headers(project_dir)
         _configure_stderr_log_stream(project_dir)
+        _isolate_tests(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
@@ -1363,20 +1424,29 @@ def _build_inertia_project_zip_sync(
         _run(npm_install, cwd=project_dir, env=env, timeout=300)
 
         # ── 5. Sculpt auth features via chisel ───────────────────────────────
-        # Default: no features. Pass explicit list to select specific ones.
-        auth_features: list[str] = [
-            f for f in context.get("auth_features", []) if f in AUTH_FEATURE_KEYS
-        ]
-        answers_json = json.dumps({"auth_features": auth_features})
-        _run(
-            ["php", "artisan", "install:features", "--no-interaction", f"--answers={answers_json}"],
-            cwd=project_dir,
-            env=env,
-            timeout=300,
-        )
+        # Default: no features. Pass explicit list to select specific ones. The WorkOS
+        # kits have neither chisel nor these features: WorkOS handles the login. There
+        # only the formatting that chisel ends with is left to do.
+        if context.get("auth_provider") == "workos":
+            _format_code(project_dir, env)
+        else:
+            auth_features: list[str] = [
+                f for f in context.get("auth_features", []) if f in AUTH_FEATURE_KEYS
+            ]
+            answers_json = json.dumps({"auth_features": auth_features})
+            _run(
+                ["php", "artisan", "install:features", "--no-interaction", f"--answers={answers_json}"],
+                cwd=project_dir,
+                env=env,
+                timeout=300,
+            )
 
         # The config files are final now, and the Pest conversion comes next.
         _write_deploy_config_test(project_dir, templates, {**context, "app_key": "", "app_slug": app_name})
+        # Without a registration page, nobody could get an account.
+        user_command = context.get("auth_provider") != "workos" and "registration" not in context.get("auth_features", [])
+        if user_command:
+            _write_user_command(project_dir, teams=context["teams"])
 
         # ── 5b. Convert the kit's PHPUnit tests to Pest syntax ────────────────
         # Deliberately after chisel, as in ``laravel new --pest``: chisel prunes
@@ -1416,7 +1486,7 @@ def _build_inertia_project_zip_sync(
                 break
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
-        ctx = {**context, "app_key": app_key, "app_slug": app_name}
+        ctx = {**context, "app_key": app_key, "app_slug": app_name, "user_command": user_command}
         for template_path, dest_path, *extra in templates:
             rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path

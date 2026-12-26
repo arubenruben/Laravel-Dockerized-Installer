@@ -77,11 +77,11 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `starter_kit` | `react` \| `vue` \| `livewire` \| `livewire-class-components` | `react` | Inertia.js starter kit (`laravel new` flags: `--react`, `--vue`, `--livewire`, `--livewire-class-components`) |
-| `auth_provider` | `laravel` \| `workos` | `laravel` | Authentication provider — Laravel built-in (Breeze) or WorkOS AuthKit |
-| `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`) |
+| `auth_provider` | `laravel` \| `workos` | `laravel` | Authentication provider: the kit's own login, or WorkOS AuthKit, for which you need an account there. `workos` can't be combined with `auth_features` or with the `livewire-class-components` kit |
+| `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`). Not available in the `livewire-class-components` kit |
 | `testing_framework` | `phpunit` \| `pest` | `phpunit` | Testing framework to scaffold |
 | `install_boost` | `boolean` | `false` | Add `laravel/boost`, for AI-assisted coding, to the project's `require-dev`. The generated README explains how to configure your AI agents with it |
-| `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation` |
+| `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation`. Without `registration`, the project gets the command `php artisan users:create`, which creates an account and emails a link to choose its password |
 
 #### Shared Docker parameters
 
@@ -102,11 +102,12 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `worker_queues` | `string` | `default` | Queues the `worker` processes, separated by commas and in priority order (`high,default`). Goes into `queue:work --queue` or, with `horizon=true`, into the supervisor in `config/horizon.php`, where Horizon balances them by workload instead. No effect with `queue=sync` |
 | `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`. Without it nothing scheduled ever runs |
 | `housekeeping` | `boolean` | `false` | Schedules housekeeping in `routes/console.php`: deleting old failed jobs, finished batches and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. Requires `scheduler=true`; otherwise the request is rejected with a `422` |
+| `mailpit` | `boolean` | `true` | Adds [Mailpit](https://mailpit.axllent.org) to the dev stack: it keeps every email the app sends and shows it at `http://localhost:8025`, without an account or an internet connection. With `false`, emails go to `storage/logs/laravel.log`. Staging and production never get it |
 | `telescope` | `boolean` | `false` | Install `laravel/telescope` for local debugging, served at `/telescope` in the dev stack. It is a `require-dev` package, so the staging/production image does not contain it and still boots |
 | `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`, and the slugified `app_name` can have at most 51 characters, so that the host names stay valid. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
 
-Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
+Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value, or options that exclude each other. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
 
 **Archive contents:**
 
@@ -115,7 +116,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
     ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
-    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker (+ db, redis)
+    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker + mailpit (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
     ├── docker/
@@ -124,6 +125,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     │   ├── php/fpm.conf               ← php-fpm settings
     │   ├── dev.entrypoint.sh          ← dev: composer install, migrate, wait for Vite
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
+    ├── app/Console/Commands/CreateUser.php  ← `users:create`, when the project has no registration page
     ├── tests/Feature/Deploy/DeployConfigTest.php  ← checks that the Docker files and Laravel's config agree
     ├── .dockerignore
     ├── .env                           ← the kit's .env + Docker settings, generated APP_KEY
@@ -142,7 +144,7 @@ cd my-app
 docker compose up --build
 ```
 
-App: `http://localhost:8080`; Vite dev server: `http://localhost:5173`. To deploy, set the required variables in an env file and run `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build`; the generated README lists the variables for the chosen options.
+App: `http://localhost:8080`; Vite dev server: `http://localhost:5173`; the emails it sends: `http://localhost:8025`. To deploy, set the required variables in an env file and run `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build`; the generated README lists the variables for the chosen options.
 
 #### Production fixes every project gets
 
@@ -152,6 +154,7 @@ Source patches applied to the generated Laravel project:
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
 - **Security headers:** with `SECURITY_HEADERS=true` (off by default), a middleware sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. It is a run-time setting, so changing it needs no new image.
 - **Logs of scheduled commands:** the `stderr` log channel writes to `LOG_STDERR_STREAM` when it is set, as the staging/production entrypoint does. Laravel's scheduler discards the output of the commands it runs, and their errors would go with it.
+- **Tests:** `phpunit.xml` sets its variables with `<server>` instead of `<env>`. Laravel would otherwise prefer the variables of the dev container, and `php artisan test` would empty the development database.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
 - **Fonts:** the kit's font comes from an npm package (`@fontsource/…`) instead of `fonts.bunny.net`, which `vite build` would otherwise have to reach: an outage or a firewall would fail the image build.
 - **Vite dev server:** `server.host` and `hmr.host` are pinned, so `public/hot` points at an address the browser can reach.
@@ -263,9 +266,11 @@ api/
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in
-    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker (+ db, redis)
+    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + mailpit (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
+    ├── CreateUser.php.j2         `users:create`, for projects without a registration page
+    ├── CreateUserTest.php.j2     The project's test of that command
     ├── DeployConfigTest.php.j2    v2 test that the Docker files and Laravel's config agree
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
     ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits
