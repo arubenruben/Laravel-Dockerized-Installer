@@ -1,6 +1,7 @@
 """Staging and production log to the container output, and Docker keeps a limited amount of it."""
 
 import io
+import logging
 import shutil
 import subprocess
 import zipfile
@@ -69,6 +70,50 @@ def test_every_deployed_service_rotates_its_log(client, tmp_path, stack, env, si
     assert set(services) == {"app", "worker", "scheduler", "db", "redis"}
     for name, service in services.items():
         assert service["logging"] == {"driver": "json-file", "options": {"max-size": size, "max-file": files}}, name
+
+
+# ── Scheduled commands: Laravel runs them with ``> /dev/null 2>&1`` ──────────
+
+
+def test_the_log_of_a_command_with_discarded_output_reaches_the_container(client, tmp_path):
+    (tmp_path / "entrypoint.sh").write_text(_files(client, db="sqlite")["docker/prod.entrypoint.sh"])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, content in {"su-exec": 'shift\nexec "$@"\n', "php": "", "find": "", "chown": ""}.items():
+        (bin_dir / name).write_text("#!/bin/sh\n" + content)
+        (bin_dir / name).chmod(0o755)
+    (tmp_path / "public").mkdir()
+    scheduler = """sh -c 'echo "error via $LOG_STDERR_STREAM" >&3; echo discarded >&2' > /dev/null 2>&1"""
+
+    result = subprocess.run(
+        ["sh", "entrypoint.sh", "sh", "-c", scheduler],
+        cwd=tmp_path, env={"PATH": f"{bin_dir}:/bin:/usr/bin"}, capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == "error via php://fd/3\n"
+
+
+def _logging_config(tmp_path, content: str) -> str:
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "logging.php").write_text(content)
+    installer_service._configure_stderr_log_stream(tmp_path)
+    return (tmp_path / "config" / "logging.php").read_text()
+
+
+def test_the_stderr_channel_takes_its_stream_from_the_environment(tmp_path, caplog):
+    patched = _logging_config(tmp_path, "'handler_with' => [\n    'stream' => 'php://stderr',\n],\n")
+
+    assert patched == "'handler_with' => [\n    'stream' => env('LOG_STDERR_STREAM', 'php://stderr'),\n],\n"
+    assert _logging_config(tmp_path, patched) == patched
+    assert not caplog.records
+
+
+def test_an_unknown_logging_config_is_logged(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        assert _logging_config(tmp_path, "<?php return [];\n") == "<?php return [];\n"
+
+    assert "config/logging.php" in caplog.text
 
 
 def test_nginx_logs_to_the_container_output_without_the_healthcheck(client):

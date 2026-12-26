@@ -18,7 +18,7 @@ Every endpoint runs entirely on the server — the returned zip only requires `d
 
 - Python ≥ 3.11
 - Docker + Docker Compose
-- **PHP ≥ 8.2 + Composer** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
+- **PHP ≥ 8.4 + Composer** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
 - **Node.js ≥ 20 + npm** — required on the API server for `/v1/new-inertia` and `/v2/new-inertia`
 
 > When running the API via its `Dockerfile`, PHP, Composer, Node.js, and the Laravel
@@ -89,7 +89,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`), 8.3 or later. See [Security](#security) for the minimum versions |
+| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | `8080` | Host port mapped to the Laravel app container |
 | `db` | `mysql` \| `postgres` \| `sqlite` | `mysql` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
@@ -147,8 +147,8 @@ Every parameter of `/v1/new-inertia` is accepted with the same name, values and 
 | `queue` | `database` \| `redis` \| `sync` | `database` | Queue backend (`QUEUE_CONNECTION`). `database` and `redis` add a `worker` service to every stack; `redis` also adds a Redis service (password-protected and persistent in staging/production) and installs `predis/predis`. `sync` adds neither: jobs run inline in the web request |
 | `horizon` | `boolean` | `false` | Run the queue with Laravel Horizon instead of a plain worker, with its dashboard at `/horizon`. Requires `queue=redis`; any other value of `queue` is rejected with a `422` |
 | `worker_queues` | `string` | `default` | Queues the `worker` processes, separated by commas and in priority order (`high,default`). Goes into `queue:work --queue` or, with `horizon=true`, into the supervisor in `config/horizon.php`, where Horizon balances them by workload instead. No effect with `queue=sync` |
-| `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`, and schedules housekeeping there: pruning failed jobs and Telescope entries, `model:prune` and Horizon's metrics, as the other options require |
-| `security_headers` | `boolean` | `true` | Adds a middleware, and a test for it, that sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. `false` leaves the kit as it is |
+| `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`. Without it nothing scheduled ever runs |
+| `housekeeping` | `boolean` | `false` | Schedules housekeeping in `routes/console.php`: deleting old failed jobs, finished batches and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. Requires `scheduler=true`; otherwise the request is rejected with a `422` |
 | `telescope` | `boolean` | `false` | Install `laravel/telescope` for local debugging, served at `/telescope` in the dev stack. It is a `require-dev` package, so the staging/production image does not contain it and still boots |
 | `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
@@ -198,6 +198,8 @@ Source patches applied to the generated Laravel project (the generator is shared
 
 - **Reverse proxy:** `trustProxies` for the `X-Forwarded-*` headers in `bootstrap/app.php`, and `URL::forceScheme('https')` when `APP_URL` is `https://`, so URLs are not generated as `http://` behind a TLS-terminating proxy and the real client IP is seen. The headers are only believed from the addresses in `config/trustedproxy.php` (the private ranges, or `TRUSTED_PROXIES`).
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
+- **Security headers:** with `SECURITY_HEADERS=true` (off by default), a middleware sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. It is a run-time setting, so changing it needs no new image.
+- **Logs of scheduled commands:** the `stderr` log channel writes to `LOG_STDERR_STREAM` when it is set, as the staging/production entrypoint does. Laravel's scheduler discards the output of the commands it runs, and their errors would go with it.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
 - **Fonts:** the kit's font comes from an npm package (`@fontsource/…`) instead of `fonts.bunny.net`, which `vite build` would otherwise have to reach: an outage or a firewall would fail the image build.
 - **Vite dev server:** `server.host` and `hmr.host` are pinned, so `public/hot` points at an address the browser can reach.
@@ -233,16 +235,14 @@ On 21 October 2026 PHP published two unauthenticated remote code executions, CVE
 
 | Branch | First fixed release |
 |---|---|
-| 8.2 (`/v1/release` only) | `8.2.35` |
-| 8.3 | `8.3.36` |
 | 8.4 | `8.4.27` |
 | 8.5 | `8.5.12` |
 
-Older patch releases, and branches below 8.2, which never got the fix, are rejected with a `422`. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
+Older patch releases, and branches below 8.4, are rejected with a `422` on every endpoint. PHP 8.3 has a fixed release too, but the starter kits' dependencies need PHP 8.4 or later. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
 
 **Projects generated before this change** should set a fixed release in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service (`php:8.4.27-fpm-alpine`, `php:8.4.27-cli-alpine`), then rebuild with `docker compose build --pull` and redeploy: an image built before the fix stays vulnerable until it is replaced.
 
-The API image is rebuilt without cache every week, and its build fails if Debian's PHP is older than the fixed release.
+The API image is never rebuilt on a schedule. To bring in Debian's PHP security updates, run the workflow that publishes the image by hand, from the repository's *Actions* tab: it builds without cache, and fails if Debian's PHP is older than the fixed release.
 
 ---
 
