@@ -37,6 +37,11 @@ REQUIRED = {
     "DB_PASSWORD": "db-secret",
     "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 
@@ -248,12 +253,13 @@ def test_header_documents_the_network_instead_of_the_port(client, stack):
     assert all(line.startswith("#") or not line for line in header.splitlines())
 
 
-def test_the_stacks_still_differ_only_in_environment_and_name_suffixes(client):
+def test_the_networks_of_the_stacks_differ_only_in_their_names(client):
     archive = _get_project(client, db="mysql", queue="redis", proxy_network="proxy-net")
-    stage = _text(archive, "docker-compose.stage.yml")
-    prod = _text(archive, "docker-compose.prod.yml")
+    stage, prod = (
+        {name: service.get("networks") for name, service in _compose(archive, stack)["services"].items()} for stack in STACKS
+    )
 
-    assert stage.replace("staging", "production").replace("stage", "prod") == prod
+    assert yaml.safe_load(yaml.safe_dump(stage).replace("demo-stage", "demo-prod")) == prod
 
 
 def test_readme_explains_the_network_and_the_aliases(client):

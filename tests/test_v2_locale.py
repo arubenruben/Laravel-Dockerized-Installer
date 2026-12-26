@@ -31,6 +31,11 @@ LOCALES = ["en", "pt", "pt_BR", "fil", "zh_CN", "de"]
 REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 

@@ -17,6 +17,11 @@ DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 REQUIRED = {
     "APP_KEY": "base64:abc", "APP_URL": "https://app.example.com", "DB_PASSWORD": "x",
     "DB_ROOT_PASSWORD": "x", "REDIS_PASSWORD": "x",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 
@@ -46,7 +51,9 @@ def test_laravel_logs_to_stderr_in_every_service_that_runs_it(client, stack):
 
     for name in ("app", "worker", "scheduler"):
         assert services[name]["environment"]["LOG_CHANNEL"] == "${LOG_CHANNEL:-stderr}"
-        assert services[name]["environment"]["LOG_LEVEL"] == "${LOG_LEVEL:-info}"
+        # Staging also logs `debug`: that is the level Laravel writes its emails at.
+        level = "info" if "prod" in stack else "debug"
+        assert services[name]["environment"]["LOG_LEVEL"] == f"${{LOG_LEVEL:-{level}}}"
 
 
 def test_development_keeps_laravels_log_file(client):

@@ -45,9 +45,10 @@
 # The project's generated .env is read this way too, so its dev values (a localhost
 # APP_URL{% if db != 'sqlite' %}, DB_PASSWORD=secret{% endif %}) apply until you override them.
 #
-# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if ci_provider != 'none' %}, IMAGE_TAG{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if db == 'mysql' %}, DB_ROOT_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}.
+# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if ci_provider != 'none' %}, IMAGE_TAG{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if db == 'mysql' %}, DB_ROOT_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
+# MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS. Everything else has a default.{% else %}.
 # Everything else has a default, e.g. mail goes to the log (MAIL_MAILER=log) until
-# you configure MAIL_*.
+# you configure MAIL_*.{% endif %}
 #
 # Check what Compose resolves before deploying:
 #   docker compose -f docker-compose.{{ env_suffix }}.yml config
@@ -101,7 +102,7 @@ x-app-environment: &app-environment
   TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
   # Laravel logs to the container's output, not to a file inside the container.
   LOG_CHANNEL: ${LOG_CHANNEL:-stderr}
-  LOG_LEVEL: ${LOG_LEVEL:-info}
+  LOG_LEVEL: ${LOG_LEVEL:-{{ 'info' if deploy_env == 'production' else 'debug' }}}
   # Browsers send the session cookie over https only. `false` is for a deploy that is
   # reached over plain http: there, nobody could log in.
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
@@ -154,13 +155,26 @@ x-app-environment: &app-environment
   REDIS_PORT: 6379
   REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
 {% endif %}
+{% if deploy_env == 'production' %}
+  # Required: without them password-reset links would end up in the log instead of the
+  # user's inbox, and nobody would notice.
+  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  MAIL_HOST: ${MAIL_HOST:?MAIL_HOST must be set}
+  MAIL_PORT: ${MAIL_PORT:?MAIL_PORT must be set, e.g. 587 for STARTTLS or 465 for SMTPS}
+  MAIL_USERNAME: ${MAIL_USERNAME:?MAIL_USERNAME must be set}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:?MAIL_PASSWORD must be set}
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:?MAIL_FROM_ADDRESS must be set}
+{% else %}
+  # Emails go to the log (at level `debug`) until MAIL_* points to a mail server.
   MAIL_MAILER: ${MAIL_MAILER:-log}
-  MAIL_SCHEME: ${MAIL_SCHEME:-null}
   MAIL_HOST: ${MAIL_HOST:-127.0.0.1}
   MAIL_PORT: ${MAIL_PORT:-2525}
   MAIL_USERNAME: ${MAIL_USERNAME:-null}
   MAIL_PASSWORD: ${MAIL_PASSWORD:-null}
   MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-hello@example.com}
+{% endif %}
+  # Unset, the port decides. If set it must match the port: `smtps` with 465.
+  MAIL_SCHEME: ${MAIL_SCHEME:-null}
   MAIL_FROM_NAME: {{ ('${MAIL_FROM_NAME:-' ~ app_name_default ~ '}') | yaml_quote }}
 
 {% if background %}

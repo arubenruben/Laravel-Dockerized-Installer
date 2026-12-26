@@ -109,7 +109,9 @@ def test_without_it_nothing_is_added(client):
 @pytest.mark.parametrize("params", [{"queue": "sync"}, {"queue": "sync", "scheduler": "false"}, {"queue": "redis"}])
 def test_docker_compose_accepts_the_stacks(client, tmp_path, params):
     files = _files(client, **params)
-    required = {"APP_KEY": "base64:x", "APP_URL": "https://a.example", "REDIS_PASSWORD": "x"}
+    required = dict.fromkeys(
+        ["APP_KEY", "APP_URL", "REDIS_PASSWORD", "MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS"], "x"
+    )
     for stack in STACKS:
         (tmp_path / stack).write_text(files[stack])
         result = subprocess.run(

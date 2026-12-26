@@ -326,6 +326,10 @@ def test_the_readme_no_longer_claims_a_node_image_or_an_unconditional_redis(clie
 LIMIT_VARIABLE = re.compile(r"(APP|WORKER|SCHEDULER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
 
 
+# Production does not start without a mail server; staging writes its emails to the log.
+MAIL_REQUIRED = {"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS"}
+
+
 def _placeholders(compose_text: str) -> tuple[set[str], set[str]]:
     """The variables a stack reads from the environment, and which of them are required (``:?``)."""
     # Comments are prose (the header says "the ${VAR} placeholders"), not placeholders.
@@ -342,7 +346,9 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     archive = _get_project(client, **_combo(db, queue, horizon, proxy))
     rows = _table_rows(_text(archive, "README.md"), "### Environment variables")
     documented = {name for row in rows for name in re.findall(r"`(<?[A-Z][A-Z0-9_<>]*)`", row[0])}
-    documented_required = {name for row in rows if row[1] == "yes" for name in re.findall(r"`([A-Z_]+)`", row[0])}
+    documented_required = {
+        name for row in rows if row[1] in ("yes", "production") for name in re.findall(r"`([A-Z_]+)`", row[0])
+    }
 
     referenced, required = set(), set()
     for stack in STACKS:
@@ -358,7 +364,8 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     assert documented_required == required
     assert required == {"APP_KEY", "APP_URL"} | ({"DB_PASSWORD"} if db != "sqlite" else set()) | (
         {"DB_ROOT_PASSWORD"} if db == "mysql" else set()
-    ) | ({"REDIS_PASSWORD"} if queue == "redis" else set())
+    ) | ({"REDIS_PASSWORD"} if queue == "redis" else set()) | MAIL_REQUIRED
+    assert not MAIL_REQUIRED & _placeholders(_text(archive, "docker-compose.stage.yml"))[1]
 
 
 def _compose_config(tmp_path, readme_stack: str, env_file_text: str | None, *args: str, env=None, dot_env=None):
@@ -389,13 +396,16 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
     compose = _text(archive, stack)
     project_env = _text(archive, ".env")
     everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n"
+    everything += "".join(f"{name}=x\n" for name in sorted(MAIL_REQUIRED - {"MAIL_PASSWORD"})) + "MAIL_PASSWORD=x\n"
 
     # The generated `.env` is read when no --env-file is given, and its dev values satisfy the guards
     # for APP_KEY, APP_URL and DB_PASSWORD. DB_ROOT_PASSWORD and REDIS_PASSWORD are not in it.
     result = _compose_config(tmp_path, compose, None, dot_env=project_env)
     assert result.returncode != 0
-    assert re.search(r"required variable (DB_ROOT_PASSWORD|REDIS_PASSWORD) is missing", result.stderr), result.stderr
-    partial = _compose_config(tmp_path, compose, None, dot_env=project_env + "DB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n")
+    assert re.search(r"required variable \w+ is missing", result.stderr), result.stderr
+    partial = _compose_config(
+        tmp_path, compose, None, dot_env=project_env + "\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
+    )
     assert partial.returncode == 0, partial.stderr
     assert "APP_URL: http://localhost:9090" in partial.stdout
 
@@ -460,6 +470,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
     assert [line for line in section.splitlines() if line.startswith("### ")] == [
         "### Configuration",
         "### Environment variables",
+        "### Email",
         "### Deploying",
         "### Commands after a deploy",
         "### Frontend variables (`VITE_*`)",
