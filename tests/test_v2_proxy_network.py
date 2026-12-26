@@ -90,6 +90,36 @@ def test_valid_network_names_are_accepted(client, value):
     assert _compose(archive, "docker-compose.prod.yml")["networks"]["proxy"]["name"] == value
 
 
+@pytest.mark.parametrize("stack", STACKS)
+def test_the_longest_app_name_gives_valid_host_names(client, stack):
+    archive = _get_project(client, app_name="x" * 51, proxy_network="proxy-net", db="mysql", queue="redis")
+
+    services = _compose(archive, stack)["services"]
+    aliases = [
+        alias
+        for service in services.values()
+        if isinstance(service.get("networks"), dict)
+        for network in service["networks"].values()
+        for alias in (network or {}).get("aliases", [])
+    ]
+    assert len(aliases) == 3  # app, db and redis
+    # One part of a host name holds at most 63 characters; the resolver refuses longer ones.
+    assert max(map(len, aliases)) <= 63
+
+
+# The limit is on the slug: "é!" becomes a single "-", which makes 52 characters again.
+@pytest.mark.parametrize("app_name", ["x" * 52, "x" * 50 + "é!x"])
+def test_a_longer_app_name_is_rejected(client, app_name):
+    response = client.get("/v2/new-inertia", params={"app_name": app_name, "proxy_network": "proxy-net"})
+
+    assert response.status_code == 422
+    assert "app_name is too long for proxy_network" in response.json()["detail"]
+
+
+def test_a_long_app_name_is_fine_without_a_proxy_network(client):
+    assert _get_project(client, app_name="x" * 52).namelist()
+
+
 def test_the_parameter_is_optional_and_documented(client):
     parameters = client.get("/openapi.json").json()["paths"]["/v2/new-inertia"]["get"]["parameters"]
     proxy_network = next(p for p in parameters if p["name"] == "proxy_network")

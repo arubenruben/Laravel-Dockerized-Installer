@@ -64,7 +64,7 @@ def _files(response) -> dict[str, str]:
 @pytest.mark.parametrize("path", [RELEASE, *INERTIA])
 @pytest.mark.parametrize(
     "version, minimum",
-    [("8.4.26", "8.4.27"), ("8.4.0", "8.4.27"), ("8.3.35", "8.3.36"), ("8.5.11", "8.5.12")],
+    [("8.4.26", "8.4.27"), ("8.4.0", "8.4.27"), ("8.5.11", "8.5.12")],
 )
 def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path, version, minimum):
     response = _get(client, path, php_version=version)
@@ -73,28 +73,19 @@ def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path,
     assert f"{minimum}." in response.json()["detail"]
 
 
-@pytest.mark.parametrize("path, minimum", [(RELEASE, "8.2.35"), *((path, "8.3.36") for path in INERTIA)])
-@pytest.mark.parametrize("version", ["8.1", "8.1.99", "8.0", "7.4"])
-def test_a_branch_that_never_got_the_fix_is_rejected_naming_the_minimum(client, path, minimum, version):
+@pytest.mark.parametrize("path", [RELEASE, *INERTIA])
+@pytest.mark.parametrize("version", ["8.3", "8.3.36", "8.2", "8.2.35", "8.1.99", "7.4"])
+def test_a_branch_below_8_4_is_rejected_naming_the_minimum(client, path, version):
     response = _get(client, path, php_version=version)
 
     assert response.status_code == 422
-    assert f"The minimum is {minimum}." in response.json()["detail"]
+    assert "The minimum is 8.4.27." in response.json()["detail"]
 
 
 def test_the_release_endpoint_says_why_an_old_laravel_can_not_be_generated(client):
-    detail = _get(client, RELEASE, php_version="8.1").json()["detail"]
+    detail = _get(client, RELEASE, php_version="8.3").json()["detail"]
 
-    assert "only runs on an unfixed PHP branch" in detail
-
-
-@pytest.mark.parametrize("version", ["8.2", "8.2.35"])
-def test_the_starter_kits_need_a_newer_branch_than_the_releases_do(client, version):
-    assert _get(client, RELEASE, php_version=version).status_code == 200
-    for path in INERTIA:
-        response = _get(client, path, php_version=version)
-        assert response.status_code == 422
-        assert "8.3.36" in response.json()["detail"]
+    assert "does not run on PHP 8.4 or later" in detail
 
 
 @pytest.mark.parametrize("path", [RELEASE, *INERTIA])
@@ -163,6 +154,13 @@ def test_the_generated_readme_explains_security_updates(client, path):
     assert "exec app php -v" in section
 
 
+def test_the_generated_readme_lists_the_minimum_of_every_branch(client):
+    section = _files(_get(client, "/v2/new-inertia"))["README.md"].split("\n## Security updates\n")[1].split("\n## ")[0]
+    sentence = section.split("PHP must be at least ")[1].split(":")[0]
+
+    assert re.findall(r"\d+\.\d+\.\d+", sentence) == list(MINIMUM_PHP_RELEASES.values())
+
+
 # ── The installer's own image and README ─────────────────────────────────────
 
 
@@ -173,15 +171,14 @@ def test_the_api_image_refuses_to_build_on_an_unpatched_php(dockerfile):
     assert f'version_compare(PHP_VERSION, "{MINIMUM_PHP_RELEASES["8.4"]}", "<")' in text
 
 
-def test_the_api_image_is_rebuilt_without_cache_on_a_schedule_and_on_demand():
+def test_the_api_image_is_rebuilt_without_cache_on_demand_and_never_on_a_schedule():
     workflow = yaml.safe_load((REPO / ".github/workflows/docker-publish.yml").read_text())
     triggers = workflow[True]  # YAML 1.1 reads the key ``on`` as a boolean
     build = next(s for s in workflow["jobs"]["build-and-push"]["steps"] if s["name"] == "Build and push")
 
-    assert triggers["schedule"][0]["cron"]
+    assert "schedule" not in triggers
     assert "workflow_dispatch" in triggers
-    for event in ("schedule", "workflow_dispatch"):
-        assert f"github.event_name == '{event}'" in build["with"]["no-cache"]
+    assert "github.event_name == 'workflow_dispatch'" in build["with"]["no-cache"]
 
 
 def test_the_installer_readme_lists_the_same_minimums():
