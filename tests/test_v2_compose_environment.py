@@ -298,6 +298,18 @@ def test_only_production_refuses_to_start_without_a_mail_server(client, tmp_path
     assert stage.returncode == 0, stage.stderr
 
 
+def test_production_starts_for_a_mail_server_without_a_login_as_the_readme_says(client, tmp_path):
+    readme = _stack_text(client, "README.md")
+    assert "set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`" in readme
+
+    env = {**REQUIRED, "MAIL_USERNAME": "null", "MAIL_PASSWORD": "null"}
+    result = _compose_config(tmp_path, _stack_text(client, PROD), env, "--format", "json")
+    assert result.returncode == 0, result.stderr
+    environment = json.loads(result.stdout)["services"]["app"]["environment"]
+    # Text, which Laravel's env() turns into a real null: then it does not log in.
+    assert (environment["MAIL_USERNAME"], environment["MAIL_PASSWORD"]) == ("null", "null")
+
+
 @pytest.mark.parametrize("stack", STACKS)
 @pytest.mark.parametrize(("db", "queue"), [("mysql", "redis"), ("postgres", "database"), ("sqlite", "sync")])
 def test_config_succeeds_with_every_required_variable_and_both_services_match(

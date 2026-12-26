@@ -105,7 +105,7 @@ services:
 
 {% if scheduler %}
   # Runs the tasks scheduled in routes/console.php. `schedule:work` starts a fresh PHP
-  # process every minute, so edits are picked up without restarting it.
+  # process every minute, so code edits are picked up without restarting it.
   scheduler:
     image: {{ app_slug }}-dev
     # Built by `app` above.
