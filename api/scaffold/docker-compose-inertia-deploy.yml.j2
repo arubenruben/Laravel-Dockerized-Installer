@@ -199,7 +199,7 @@ services:
 {% else %}
       - queue:work
       # In priority order: a queue is only read while the ones before it are empty.
-      - --queue={{ worker_queues }}
+      - "--queue={{ worker_queues }}"
       - --sleep=3
       - --tries=3
       - --max-time=3600
