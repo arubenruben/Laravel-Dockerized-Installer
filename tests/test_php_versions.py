@@ -1,6 +1,6 @@
 """
-``php_version``: only releases with the fixes for CVE-2026-109618 and CVE-2026-109619 are
-accepted, on every endpoint, and the default is a pinned, fixed release.
+``php_version``: only releases with the latest security fixes are accepted, on every endpoint,
+and the default is a pinned, fixed release.
 """
 
 import configparser
@@ -64,7 +64,7 @@ def _files(response) -> dict[str, str]:
 @pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize(
     "version, minimum",
-    [("8.4.26", "8.4.27"), ("8.4.0", "8.4.27"), ("8.5.11", "8.5.12")],
+    [("8.4.28", "8.4.29"), ("8.4.0", "8.4.29"), ("8.5.13", "8.5.14")],
 )
 def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path, version, minimum):
     response = _get(client, path, php_version=version)
@@ -74,12 +74,12 @@ def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path,
 
 
 @pytest.mark.parametrize("path", [RELEASE, INERTIA])
-@pytest.mark.parametrize("version", ["8.3", "8.3.36", "8.2", "8.2.35", "8.1.99", "7.4"])
-def test_a_branch_below_8_4_is_rejected_naming_the_minimum(client, path, version):
+@pytest.mark.parametrize("version", ["8.3", "8.3.38", "8.2.35", "7.4", "8.6", "8.6.0", "9.9.9"])
+def test_a_branch_that_is_not_in_the_table_is_rejected_naming_the_minimum(client, path, version):
     response = _get(client, path, php_version=version)
 
     assert response.status_code == 422
-    assert "The minimum is 8.4.27." in response.json()["detail"]
+    assert "Use 8.4 or 8.5: the minimum is 8.4.29." in response.json()["detail"]
 
 
 def test_the_release_endpoint_says_why_an_old_laravel_can_not_be_generated(client):
@@ -89,7 +89,7 @@ def test_the_release_endpoint_says_why_an_old_laravel_can_not_be_generated(clien
 
 
 @pytest.mark.parametrize("path", [RELEASE, INERTIA])
-@pytest.mark.parametrize("version", ["8", "8.4.27.1", "8.4-fpm", "latest", "8.4.27\nRUN x"])
+@pytest.mark.parametrize("version", ["8", "8.4.29.1", "8.4-fpm", "latest", "8.4.29\nRUN x"])
 def test_anything_but_a_branch_or_a_release_is_rejected(client, path, version):
     assert _get(client, path, php_version=version).status_code == 422
 
@@ -99,19 +99,14 @@ def test_patch_numbers_are_compared_as_numbers():
     assert php_version_error("8.4.3") is not None
 
 
-def test_a_branch_newer_than_the_table_is_accepted():
-    assert php_version_error("8.6") is None
-    assert php_version_error("9.0.0") is None
-
-
 # ── Generated files ──────────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("path", [RELEASE, INERTIA])
-@pytest.mark.parametrize("version", [None, "8.4", "8.4.27", "8.5.12"])
+@pytest.mark.parametrize("version", [None, "8.4", "8.4.29", "8.5.14"])
 def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(client, path, version):
     files = _files(_get(client, path, **({"php_version": version} if version else {})))
-    expected = version or "8.4.27"
+    expected = version or "8.4.29"
 
     sapi = "fpm" if path == INERTIA else "cli"
     assert files["Dockerfile"].startswith(f"FROM php:{expected}-{sapi}-alpine")
@@ -122,7 +117,7 @@ def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(cli
 
 
 def test_the_default_is_the_minimum_of_its_branch():
-    assert DEFAULT_PHP_VERSION == "8.4.27"
+    assert DEFAULT_PHP_VERSION == "8.4.29"
     assert php_version_error(DEFAULT_PHP_VERSION) is None
 
 
@@ -156,7 +151,7 @@ def test_the_generated_readme_explains_security_updates(client, path):
 
 def test_the_generated_readme_lists_the_minimum_of_every_branch(client):
     section = _files(_get(client, "/v2/new-inertia"))["README.md"].split("\n## Security updates\n")[1].split("\n## ")[0]
-    sentence = section.split("PHP must be at least ")[1].split(":")[0]
+    sentence = section.split("latest security fixes were ")[1].split(". ")[0]
 
     assert re.findall(r"\d+\.\d+\.\d+", sentence) == list(MINIMUM_PHP_RELEASES.values())
 

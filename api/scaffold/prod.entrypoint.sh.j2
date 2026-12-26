@@ -88,5 +88,13 @@ if [ "$HIDE_FROM_SEARCH_ENGINES" = true ]; then
 fi
 
 echo "==> Starting php-fpm and nginx..."
-php-fpm -D
+# nginx becomes this script's process, so `docker stop` reaches it and it finishes the
+# requests it is handling. Docker only restarts a container that stops. So when php-fpm
+# ends, stop nginx too: without PHP it would answer 502 until someone noticed.
+(
+    php-fpm -F || true
+    echo "==> php-fpm ended, stopping the container."
+    # Again, because nginx ignores the signal while it is starting.
+    while kill "$$" 2>/dev/null; do sleep 1; done
+) &
 exec nginx -g "daemon off;"

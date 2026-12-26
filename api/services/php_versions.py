@@ -1,32 +1,33 @@
 """
 The PHP releases a generated project may run on.
 
-When PHP publishes the next security release, bump the entry of each supported branch here:
-the parameter defaults, the validation, and its error messages all follow from this table.
+When PHP publishes the next security release, bump the entry of each supported branch here,
+and the check in the Dockerfile: the parameter defaults, the validation, its error messages and
+the generated README all follow from this table.
 """
 
 import re
 from typing import Optional
 
-# First release of each branch with the fixes for CVE-2026-109618 and CVE-2026-109619, two
-# unauthenticated remote code executions. Branches below the oldest one listed are not supported:
-# the starter kits' lock file gets Symfony 8 packages, which need PHP 8.4.1.
+# The oldest release of each branch that has the latest security fixes, from
+# https://www.php.net/ChangeLog-8.php. Only these branches are accepted: the starter kits' lock
+# file gets Symfony 8 packages, which need PHP 8.4.1, and a newer branch has to be tried first.
 MINIMUM_PHP_RELEASES: dict[str, str] = {
-    "8.4": "8.4.27",
-    "8.5": "8.5.12",
+    "8.4": "8.4.29",
+    "8.5": "8.5.14",
 }
 
 # Pinned to a patch release, so the default output is safe whatever base image a host has cached.
 DEFAULT_PHP_VERSION = MINIMUM_PHP_RELEASES["8.4"]
 
-# A branch (``8.4``) or a patch release (``8.4.27``): both are tags of the official image.
+# A branch (``8.4``) or a patch release (``8.4.29``): both are tags of the official image.
 PHP_VERSION_PATTERN = r"^\d+\.\d+(\.\d+)?$"
 
 PHP_VERSION_DESCRIPTION = (
     "PHP version of the generated images, used verbatim in the image tag: a patch release "
     f"(`{DEFAULT_PHP_VERSION}`) or a branch (`8.4`, whose tag follows the latest release each time "
-    "the base image is pulled). Branches below 8.4, and releases without the fixes for "
-    "CVE-2026-109618 and CVE-2026-109619, are rejected with a `422`; the first fixed releases are "
+    "the base image is pulled). Other branches, and releases without the latest security fixes, "
+    "are rejected with a `422`; the oldest accepted releases are "
     + ", ".join(f"`{release}`" for release in MINIMUM_PHP_RELEASES.values())
     + "."
 )
@@ -37,20 +38,17 @@ def _parts(version: str) -> tuple[int, ...]:
 
 
 def php_version_error(version: str) -> Optional[str]:
-    """Why ``version`` can't be used, naming the minimum that can, or ``None`` when it can.
+    """Why ``version`` can't be used, naming what can, or ``None`` when it can."""
+    parts = _parts(version)
+    branch = ".".join(map(str, parts[:2]))
+    minimum = MINIMUM_PHP_RELEASES.get(branch)
 
-    Branches newer than the table are accepted: they were released with the fixes.
-    """
-    oldest = min(MINIMUM_PHP_RELEASES, key=_parts)
-    branch = _parts(version)[:2]
-
-    if branch < _parts(oldest):
-        return f"PHP {version} is not supported. The minimum is {MINIMUM_PHP_RELEASES[oldest]}."
-
-    minimum = MINIMUM_PHP_RELEASES.get(".".join(map(str, branch)))
-    if minimum and len(_parts(version)) == 3 and _parts(version) < _parts(minimum):
+    if minimum is None:
+        *others, last = MINIMUM_PHP_RELEASES
         return (
-            f"PHP {version} is vulnerable to CVE-2026-109618 and CVE-2026-109619 (remote code "
-            f"execution). The minimum for this branch is {minimum}."
+            f"PHP {version} is not supported. Use {', '.join(others)} or {last}: "
+            f"the minimum is {MINIMUM_PHP_RELEASES[min(MINIMUM_PHP_RELEASES, key=_parts)]}."
         )
+    if len(parts) == 3 and parts < _parts(minimum):
+        return f"PHP {version} misses security fixes. The minimum for PHP {branch} is {minimum}."
     return None

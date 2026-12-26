@@ -234,11 +234,12 @@ def test_dev_stack_builds_one_image_and_the_worker_reuses_it(client):
 def test_header_documents_both_deploy_paths(client, stack):
     text = _text(_get_project(client), stack)
     header = text.split("\nname:")[0]
+    command = f"docker compose --env-file .env.{stack.split('.')[1]} -f {stack}"
 
-    assert f"docker compose -f {stack} up -d --build" in header
+    assert f"{command} up -d --build" in header
     assert "export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>" in header
-    assert f"docker compose -f {stack} pull" in header
-    assert f"docker compose -f {stack} up -d --no-build" in header
+    assert f"{command} pull" in header
+    assert f"{command} up -d --no-build" in header
     assert all(line.startswith("#") or not line for line in header.splitlines())
 
 
@@ -256,10 +257,10 @@ def test_readme_documents_both_deploy_paths_and_the_project_names(client):
 
     assert "## Staging and production" in readme
     assert "### Deploying" in readme
-    assert "docker compose -f docker-compose.prod.yml up -d --build" in readme
+    assert "docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build" in readme
     assert "export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>" in readme
-    assert "docker compose -f docker-compose.prod.yml pull" in readme
-    assert "docker compose -f docker-compose.prod.yml up -d --no-build" in readme
+    assert "docker compose --env-file .env.prod -f docker-compose.prod.yml pull" in readme
+    assert "docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --no-build" in readme
     assert "`demo-stage`" in readme and "`demo-prod`" in readme
     assert "`${APP_IMAGE:-demo}:${IMAGE_TAG:-latest}`" in readme
 

@@ -242,7 +242,7 @@ def test_header_explains_env_files_and_how_to_check_the_result(client, stack):
 
     assert "--env-file" in header
     assert "named exactly `.env`" in header
-    assert f"docker compose -f {stack} config" in header
+    assert f"docker compose --env-file .env.{stack.split('.')[1]} -f {stack} config" in header
     assert "APP_KEY, APP_URL, DB_PASSWORD" in header
 
 

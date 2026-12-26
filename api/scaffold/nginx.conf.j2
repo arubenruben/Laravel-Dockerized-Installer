@@ -36,7 +36,9 @@ server {
     location = /favicon.ico { access_log off; log_not_found off; }
     location = /robots.txt  { access_log off; log_not_found off; }
 
-    location ~ \.php$ {
+    # Laravel's only entry point. No other PHP file runs, so one that a user uploads to
+    # public/storage is not code here.
+    location ~ ^/index\.php(/|$) {
         fastcgi_pass 127.0.0.1:9000;
         fastcgi_index index.php;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
@@ -47,6 +49,10 @@ server {
         # and nginx answers 502 "upstream sent too big header".
         fastcgi_buffer_size 16k;
         fastcgi_buffers 4 16k;
+    }
+
+    location ~ \.php$ {
+        return 404;
     }
 
     location ~ /\.(?!well-known).* {

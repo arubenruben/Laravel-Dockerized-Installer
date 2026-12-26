@@ -42,7 +42,8 @@ def test_only_true_writes_the_header(files, tmp_path, value, header):
     bin_dir, snippets = tmp_path / "bin", tmp_path / "snippets"
     bin_dir.mkdir()
     for name in ("su-exec", "php", "find", "chown", "php-fpm", "nginx"):
-        (bin_dir / name).write_text("#!/bin/sh\n")
+        # In a container, the watcher around php-fpm ends together with nginx.
+        (bin_dir / name).write_text("#!/bin/sh\n" + ('kill -9 "$PPID"\n' if name == "php-fpm" else ""))
         (bin_dir / name).chmod(0o755)
     (tmp_path / "public").mkdir()
     snippets.mkdir()

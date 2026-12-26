@@ -330,7 +330,9 @@ MAIL_REQUIRED = {"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MA
 def _placeholders(compose_text: str) -> tuple[set[str], set[str]]:
     """The variables a stack reads from the environment, and which of them are required (``:?``)."""
     # Comments are prose (the header says "the ${VAR} placeholders"), not placeholders.
-    code = "\n".join(line for line in compose_text.splitlines() if not line.lstrip().startswith("#"))
+    # The line that recognises the development `.env` sets nothing.
+    prose = ("#", "x-not-the-development-env:")
+    code = "\n".join(line for line in compose_text.splitlines() if not line.lstrip().startswith(prose))
     referenced = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", code))
     required = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*):\?", code))
     return referenced, required
@@ -395,16 +397,15 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
     everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nREDIS_PASSWORD=x\n"
     everything += "".join(f"{name}=x\n" for name in sorted(MAIL_REQUIRED - {"MAIL_PASSWORD"})) + "MAIL_PASSWORD=x\n"
 
-    # The generated `.env` is read when no --env-file is given, and its dev values satisfy the guards
-    # for APP_KEY, APP_URL and DB_PASSWORD. REDIS_PASSWORD is not in it.
-    result = _compose_config(tmp_path, compose, None, dot_env=project_env)
-    assert result.returncode != 0
-    assert re.search(r"required variable \w+ is missing", result.stderr), result.stderr
-    partial = _compose_config(
-        tmp_path, compose, None, dot_env=project_env + "\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
-    )
-    assert partial.returncode == 0, partial.stderr
-    assert "APP_URL: http://localhost:9090" in partial.stdout
+    # The generated `.env` is read when no --env-file is given. Its values would satisfy the checks,
+    # so Compose recognises the file and stops, unless that is what the user wants.
+    dot_env = project_env + "\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
+    refused = _compose_config(tmp_path, compose, None, dot_env=dot_env)
+    assert refused.returncode != 0
+    assert f"development .env. Pass --env-file .env.{stack.split('.')[1]}" in refused.stderr
+    allowed = _compose_config(tmp_path, compose, None, dot_env=dot_env, env={"ALLOW_DEVELOPMENT_ENV": "1"})
+    assert allowed.returncode == 0, allowed.stderr
+    assert "APP_URL: http://localhost:9090" in allowed.stdout
 
     # --env-file replaces it rather than adding to it, and the shell wins over both.
     replaced = _compose_config(tmp_path, compose, everything, dot_env=project_env)
@@ -485,7 +486,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "`.env.example`",
         "never put a secret in a `VITE_*` variable",
         "exec -u www-data app php artisan",
-        "docker compose -f docker-compose.prod.yml pull",
+        "docker compose --env-file .env.prod -f docker-compose.prod.yml pull",
         "keep `--no-build`",
         "remove `build: .` from `app`",
     ):
