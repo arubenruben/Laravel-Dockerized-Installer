@@ -129,6 +129,17 @@ def test_the_patches_are_idempotent(tmp_path):
     assert _php_files(tmp_path) == once
 
 
+@pytest.mark.parametrize("removed", ["    public function boot(): void\n", "use Carbon\\CarbonImmutable;\nuse Illuminate\\Support\\ServiceProvider;\n"])
+def test_a_provider_that_can_not_be_patched_fails_the_generation(tmp_path, removed):
+    _write_project(tmp_path)
+    provider = tmp_path / "app/Providers/AppServiceProvider.php"
+    assert removed in provider.read_text()
+    provider.write_text(provider.read_text().replace(removed, ""))
+
+    with pytest.raises(RuntimeError, match="AppServiceProvider.php"):
+        installer_service._configure_root_url(tmp_path)
+
+
 def test_an_existing_trusted_proxy_config_is_kept(tmp_path):
     _write_project(tmp_path)
     config = tmp_path / "config" / "trustedproxy.php"
@@ -210,3 +221,4 @@ def test_the_deployed_stacks_pass_the_variable_and_the_readme_explains_it(client
     assert environment["TRUSTED_PROXIES"] == "${TRUSTED_PROXIES:-}"
     assert "`TRUSTED_PROXIES`" in section and "config/trustedproxy.php" in section
     assert "from any sender" not in section
+    assert "**If your users are on a private network**" in section

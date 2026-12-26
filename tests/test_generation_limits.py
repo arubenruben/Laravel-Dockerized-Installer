@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -177,6 +178,16 @@ def test_a_setting_comes_from_the_environment(monkeypatch, raw, value):
     assert generation_limits._setting("MAX_CONCURRENT_BUILDS", 2, 1) == value
 
 
+def test_only_the_space_has_an_hourly_limit_by_default():
+    root = Path(__file__).parent.parent
+    env = {name: value for name, value in os.environ.items() if name != "GENERATION_RATE_LIMIT"}
+    show = "from services.generation_limits import limiter; print(limiter.per_hour, limiter.concurrent)"
+    shown = subprocess.run([sys.executable, "-c", show], cwd=root / "api", env=env, capture_output=True, text=True)
+
+    assert shown.stdout.split() == ["0", "2"], shown.stderr
+    assert "\nENV GENERATION_RATE_LIMIT=5\n" in (root / "Dockerfile").read_text()
+
+
 @pytest.mark.parametrize("raw", ["0", "-1", "two", "1.5"])
 def test_a_wrong_setting_is_an_error_that_names_it(monkeypatch, raw):
     monkeypatch.setenv("MAX_CONCURRENT_BUILDS", raw)
@@ -224,6 +235,15 @@ def test_past_the_time_limit_the_whole_process_tree_is_killed(tmp_path, monkeypa
 
     assert response.status_code == 500
     assert _wait_until_gone(int((tmp_path / "child.pid").read_text()))
+
+
+def test_ctrl_c_reaches_the_commands(tmp_path):
+    """A terminal sends it to the server's process group, so the commands have to be in there."""
+    installer_service._run(
+        [sys.executable, "-c", "import os; open('group', 'w').write(str(os.getpgid(0)))"],
+        cwd=tmp_path, env=dict(os.environ), timeout=10,
+    )
+    assert int((tmp_path / "group").read_text()) == os.getpgid(0)
 
 
 def test_no_command_starts_after_the_deadline(tmp_path, monkeypatch):

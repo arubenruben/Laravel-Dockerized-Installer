@@ -109,16 +109,13 @@ def _archive_layout() -> str:
 
 def test_the_archive_layout_lists_every_generated_file():
     generated = [dest for _, dest, *_ in installer_service.INERTIA_SERVER_TEMPLATES_V2]
-    generated += [dest for _, dest in installer_service.CI_TEMPLATES.values()]
     generated += [".env", ".env.docker"]
     layout = _archive_layout()
 
     for dest in generated:
         assert Path(dest).name in layout, dest
-    # Nested paths sit under their folders, and the optional files say when they exist.
+    # Nested paths sit under their folders.
     assert "docker/" in layout and "php/app.ini" in layout
-    for provider, (_, dest) in installer_service.CI_TEMPLATES.items():
-        assert f"{dest}" in layout and f"ci_provider={provider}" in layout
 
 
 def test_the_slug_rule_and_the_quick_start_match_the_generator():
@@ -169,6 +166,8 @@ CLAIMS = [
     ("config/trustedproxy.php", "trustedproxy.php"),
     ("URL::forceRootUrl", "URL::forceRootUrl"),
     ("URL::forceScheme('https')", "URL::forceScheme('https')"),
+    ("`SECURITY_HEADERS=true` (off by default)", "env('SECURITY_HEADERS', false)"),
+    ("`LOG_STDERR_STREAM`", "export LOG_STDERR_STREAM=php://fd/3"),
     ("AddLinkHeadersForPreloadedAssets", "AddLinkHeadersForPreloadedAssets"),
     ("`@fontsource/…`", "@fontsource/"),
     ("`server.host` and `hmr.host`", "hmr: {"),

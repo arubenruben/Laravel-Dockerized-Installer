@@ -56,7 +56,7 @@ def _accepted(test: str) -> list[str]:
     return re.findall(r"'([A-Z0-9_]+)'", test.split("$defaultsAccepted = [")[1].split("];")[0])
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres", "sqlite"])
+@pytest.mark.parametrize("db", ["sqlite", "postgres", "mariadb", "mysql"])
 def test_the_list_holds_what_config_reads_and_the_stacks_do_not_pass(client, db):
     # Not APP_URL, MAIL_FROM_NAME or APP_NAME, which are passed, and nothing that is commented out.
     assert _accepted(_files(client, db=db)[TEST]) == ["ADDED_BY_CHISEL", "CACHE_STORE"]
@@ -97,5 +97,8 @@ def test_it_is_valid_php(client, tmp_path, queue):
 
 
 def test_its_placeholder_advice_is_what_compose_expects(client):
-    # PHP turns this into `NEW_SETTING: ${NEW_SETTING:-}`.
-    assert "Add `{$variable}: \\${{$variable}:-}` to " in _files(client)[TEST]
+    # PHP turns this into `NEW_SETTING: ${NEW_SETTING:-default}`. Not `:-}`, which passes an empty
+    # text: Laravel's env() then returns that instead of the default in config/.
+    files = _files(client)
+    assert "Add `{$variable}: \\${{$variable}:-default}` to " in files[TEST]
+    assert "`NEW_SETTING: ${NEW_SETTING:-10}`" in files["README.md"]

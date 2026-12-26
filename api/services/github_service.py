@@ -125,12 +125,6 @@ def _write_cache(versions: List[str]) -> None:
         logger.warning("Could not write version cache: %s", exc)
 
 
-def _api_headers() -> dict[str, str]:
-    """Headers for api.github.com, authenticated (5000 requests an hour, not 60) with ``GITHUB_TOKEN``."""
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    return {**GITHUB_HEADERS, "Authorization": f"Bearer {token}"} if token else GITHUB_HEADERS
-
-
 async def _fetch_laravel_versions() -> List[str]:
     versions: List[str] = []
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -138,7 +132,7 @@ async def _fetch_laravel_versions() -> List[str]:
         while True:
             resp = await client.get(
                 GITHUB_RELEASES_API,
-                headers=_api_headers(),
+                headers=GITHUB_HEADERS,
                 params={"per_page": 100, "page": page},
             )
             resp.raise_for_status()

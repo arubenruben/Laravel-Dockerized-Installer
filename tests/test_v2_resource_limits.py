@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 from main import app
 from services import installer_service
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["sync", "database", "redis"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
@@ -36,7 +36,6 @@ REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
     "DB_PASSWORD": "db-secret",
-    "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
     "MAIL_HOST": "smtp.example.com",
     "MAIL_PORT": "587",

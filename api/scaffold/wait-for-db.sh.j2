@@ -26,6 +26,6 @@ until DB_ERROR=$(check_database); do
         echo "$DB_ERROR"
         exit 1
     fi
-    echo "    Not ready yet, retrying in 3 s... (${ATTEMPT}/${MAX_RETRIES})"
+    echo "    Not ready yet ($(echo "$DB_ERROR" | tail -n 1)), retrying in 3 s... (${ATTEMPT}/${MAX_RETRIES})"
     sleep 3
 done
