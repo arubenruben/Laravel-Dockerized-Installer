@@ -1,0 +1,225 @@
+<?php
+
+namespace App\Console\Commands;
+{% if teams %}
+use App\Actions\Teams\CreateTeam;
+{%- endif %}
+use App\Models\User;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rules\Password as PasswordRule;
+use Throwable;
+
+use function Laravel\Prompts\password;
+use function Laravel\Prompts\text;
+
+/**
+ * Creates an account, since this app has no registration page.
+ *
+ * It takes no password from an option, a file or the environment, where one would stay behind,
+ * and never prints one. The person chooses it through a password-reset link, or types it into
+ * a hidden prompt.
+ */
+class CreateUser extends Command
+{
+    protected $signature = 'users:create
+        {--email= : Email address of the account}
+        {--name= : Name of the person, by default the part of the email before the @}
+        {--interactive : Set the password now, in a hidden prompt, instead of sending a link}
+        {--resend : Send a new link to an account that exists already}
+        {--print : Show the link instead of emailing it}';
+
+    protected $description = 'Create an account and send a link to choose its password';
+
+    public function handle(): int
+    {
+        $interactive = (bool) $this->option('interactive');
+
+        if ($interactive && ($this->option('resend') || $this->option('print'))) {
+            return $this->refuse('--interactive sends no link, so it cannot be combined with --resend or --print.');
+        }
+
+        if ($interactive && ! $this->hasTerminal()) {
+            return $this->refuse('--interactive needs a terminal, to ask for the password.');
+        }
+
+        $email = (string) $this->option('email');
+
+        if ($email === '') {
+            if (! $this->hasTerminal()) {
+                return $this->refuse('Pass the email address with --email: there is no terminal to ask for it.');
+            }
+
+            $email = text('Email address', required: true);
+        }
+
+        $email = Str::lower(trim($email));
+
+        if ($error = $this->invalid('email', $email, ['required', 'email', 'max:255'])) {
+            return $this->refuse($error);
+        }
+
+        $user = User::where('email', $email)->first();
+
+        if ($this->option('resend')) {
+            return $user === null
+                ? $this->refuse("There is no account for {$email}.")
+                : $this->sendLink(fn (): User => $user);
+        }
+
+        if ($user !== null) {
+            $this->components->info("{$email} already has an account, so nothing changed. Use --resend to send a new link.");
+
+            return self::SUCCESS;
+        }
+
+        $name = $this->name($email);
+
+        if ($error = $this->invalid('name', $name, ['required', 'max:255'])) {
+            return $this->refuse($error);
+        }
+
+        if (! $interactive) {
+            // Nobody ever sees this password: the link replaces it.
+            return $this->sendLink(fn (): User => $this->createUser($name, $email, Str::random(64)));
+        }
+
+        $password = $this->askForPassword();
+        $this->createUser($name, $email, $password);
+        $this->components->info("Created the account of {$email}.");
+
+        return self::SUCCESS;
+    }
+
+    private function createUser(string $name, string $email, string $password): User
+    {
+{%- if teams %}
+        $user = DB::transaction(function () use ($name, $email, $password): User {
+            $user = User::create(['name' => $name, 'email' => $email, 'password' => $password]);
+            app(CreateTeam::class)->handle($user, $user->name."'s Team", isPersonal: true);
+
+            return $user;
+        });
+{%- else %}
+        $user = User::create(['name' => $name, 'email' => $email, 'password' => $password]);
+{%- endif %}
+
+        DB::afterCommit(fn () => $this->audit('Account created with users:create.', $user));
+
+        return $user;
+    }
+
+    /**
+     * Email a link to choose a password, or print it. If that fails, nothing is kept: neither
+     * a new account nor a new link, so the previous link still works.
+     *
+     * @param  callable(): User  $user
+     */
+    private function sendLink(callable $user): int
+    {
+        // These mail drivers send nothing, so the link would get lost.
+        $mailer = config()->string('mail.default');
+        $print = $this->option('print')
+            || in_array(config("mail.mailers.{$mailer}.transport"), ['log', 'array'], true);
+
+        try {
+            [$user, $link] = DB::transaction(function () use ($user, $print): array {
+                $user = $user();
+                $token = Password::createToken($user);
+                $link = $print ? route('password.reset', ['token' => $token, 'email' => $user->email]) : null;
+
+                if (! $print) {
+                    $user->sendPasswordResetNotification($token);
+                }
+
+                return [$user, $link];
+            });
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return $this->refuse("Nothing changed, because the link could not be sent: {$exception->getMessage()}");
+        }
+
+        $this->audit('Password link issued with users:create.', $user);
+
+        $minutes = config()->integer('auth.passwords.'.config()->string('auth.defaults.passwords').'.expire');
+        $this->components->info(
+            ($link === null ? "Emailed a link to {$user->email}." : "Give this link to {$user->email} only.")
+            ." It sets the account's password, works once and expires in {$minutes} minutes."
+        );
+
+        if ($link !== null) {
+            $this->line($link);
+        }
+
+        return self::SUCCESS;
+    }
+
+    private function name(string $email): string
+    {
+        $name = trim((string) $this->option('name'));
+
+        if ($name !== '') {
+            return $name;
+        }
+
+        $default = Str::before($email, '@');
+
+        return $this->hasTerminal() ? trim(text('Name', default: $default, required: true)) : $default;
+    }
+
+    private function askForPassword(): string
+    {
+        $password = password(
+            'Password',
+            required: true,
+            validate: fn (string $value): ?string => $this->invalid('password', $value, [PasswordRule::default()]),
+        );
+
+        password(
+            'Password again',
+            required: true,
+            validate: fn (string $value): ?string => $value === $password ? null : 'The passwords are not the same.',
+        );
+
+        return $password;
+    }
+
+    /**
+     * @param  array<int, mixed>  $rules
+     */
+    private function invalid(string $field, string $value, array $rules): ?string
+    {
+        return Validator::make([$field => $value], [$field => $rules])->errors()->first($field) ?: null;
+    }
+
+    private function hasTerminal(): bool
+    {
+        return $this->input->isInteractive() && ($this->laravel->runningUnitTests() || stream_isatty(STDIN));
+    }
+
+    /**
+     * Who did what to which account. Never the link or its token.
+     */
+    private function audit(string $message, User $user): void
+    {
+        $account = function_exists('posix_getpwuid') ? posix_getpwuid(posix_geteuid()) : false;
+
+        Log::info($message, [
+            'user_id' => $user->id,
+            'os_user' => $account === false ? get_current_user() : $account['name'],
+            'host' => gethostname(),
+        ]);
+    }
+
+    private function refuse(string $message): int
+    {
+        $this->components->error($message);
+
+        return self::FAILURE;
+    }
+}

@@ -83,7 +83,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`). Not available in the `livewire-class-components` kit |
 | `testing_framework` | `phpunit` \| `pest` | `phpunit` | Testing framework to scaffold |
 | `install_boost` | `boolean` | `false` | Add `laravel/boost`, for AI-assisted coding, to the project's `require-dev`. The generated README explains how to configure your AI agents with it |
-| `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation` |
+| `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation`. Without `registration`, the project gets the command `php artisan users:create`, which creates an account and emails a link to choose its password |
 
 #### Shared Docker parameters
 
@@ -127,6 +127,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     │   ├── php/fpm.conf               ← php-fpm settings
     │   ├── dev.entrypoint.sh          ← dev: composer install, migrate, wait for Vite
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
+    ├── app/Console/Commands/CreateUser.php  ← `users:create`, when the project has no registration page
     ├── tests/Feature/Deploy/DeployConfigTest.php  ← checks that the Docker files and Laravel's config agree
     ├── .dockerignore
     ├── .env                           ← the kit's .env + Docker settings, generated APP_KEY
@@ -145,7 +146,7 @@ cd my-app
 docker compose up --build
 ```
 
-App: `http://localhost:8080`; Vite dev server: `http://localhost:5173`. To deploy, set the required variables in an env file and run `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build`; the generated README lists the variables for the chosen options.
+App: `http://localhost:8080`; Vite dev server: `http://localhost:5173`; the emails it sends: `http://localhost:8025`. To deploy, set the required variables in an env file and run `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build`; the generated README lists the variables for the chosen options.
 
 #### Production fixes every project gets
 
@@ -155,6 +156,7 @@ Source patches applied to the generated Laravel project:
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
 - **Security headers:** with `SECURITY_HEADERS=true` (off by default), a middleware sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. It is a run-time setting, so changing it needs no new image.
 - **Logs of scheduled commands:** the `stderr` log channel writes to `LOG_STDERR_STREAM` when it is set, as the staging/production entrypoint does. Laravel's scheduler discards the output of the commands it runs, and their errors would go with it.
+- **Tests:** `phpunit.xml` sets its variables with `<server>` instead of `<env>`. Laravel would otherwise prefer the variables of the dev container, and `php artisan test` would empty the development database.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
 - **Fonts:** the kit's font comes from an npm package (`@fontsource/…`) instead of `fonts.bunny.net`, which `vite build` would otherwise have to reach: an outage or a firewall would fail the image build.
 - **Vite dev server:** `server.host` and `hmr.host` are pinned, so `public/hot` points at an address the browser can reach.
@@ -260,6 +262,8 @@ api/
     ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + mailpit (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
+    ├── CreateUser.php.j2         `users:create`, for projects without a registration page
+    ├── CreateUserTest.php.j2     The project's test of that command
     ├── DeployConfigTest.php.j2    v2 test that the Docker files and Laravel's config agree
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
     ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits

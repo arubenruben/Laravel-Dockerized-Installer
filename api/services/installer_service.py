@@ -994,6 +994,21 @@ def _write_deploy_config_test(project_dir: Path, templates: list[TemplateSpec], 
     )
 
 
+def _write_user_command(project_dir: Path, *, teams: bool) -> None:
+    """
+    Give a project without a registration page the ``users:create`` command, and its test.
+
+    Has to run once chisel is done, and before the Pest conversion.
+    """
+    for template, path in (
+        ("CreateUser.php.j2", "app/Console/Commands/CreateUser.php"),
+        ("CreateUserTest.php.j2", "tests/Feature/Console/CreateUserTest.php"),
+    ):
+        target = project_dir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_jinja_env.get_template(template).render(teams=teams))
+
+
 def _split_lines(text: str) -> list[str]:
     """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
     lines = re.split(r"\r?\n", text)
@@ -1441,6 +1456,10 @@ def _build_inertia_project_zip_sync(
 
         # The config files are final now, and the Pest conversion comes next.
         _write_deploy_config_test(project_dir, templates, {**context, "app_key": "", "app_slug": app_name})
+        # Without a registration page, nobody could get an account.
+        user_command = context.get("auth_provider") != "workos" and "registration" not in context.get("auth_features", [])
+        if user_command:
+            _write_user_command(project_dir, teams=context["teams"])
 
         # ── 5b. Convert the kit's PHPUnit tests to Pest syntax ────────────────
         # Deliberately after chisel, as in ``laravel new --pest``: chisel prunes
@@ -1480,7 +1499,7 @@ def _build_inertia_project_zip_sync(
                 break
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
-        ctx = {**context, "app_key": app_key, "app_slug": app_name}
+        ctx = {**context, "app_key": app_key, "app_slug": app_name, "user_command": user_command}
         for template_path, dest_path, *extra in templates:
             rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path

@@ -110,7 +110,8 @@ async def new_inertia(
         description=(
             "Authentication features to enable. Repeat the parameter for multiple values. "
             "Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, "
-            "`password-confirmation`. Defaults to none selected."
+            "`password-confirmation`. Defaults to none selected. Without `registration`, the project gets "
+            "the command `php artisan users:create`, which emails a link to choose a password."
         ),
     ),
     # ── Shared Docker parameters ─────────────────────────────────────────────

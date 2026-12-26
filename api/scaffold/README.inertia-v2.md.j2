@@ -39,7 +39,8 @@ Mailpit, with every email the app sends: `http://localhost:8025`{% endif %}
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `tests/Feature/Deploy/DeployConfigTest.php` | Checks that the Docker files and Laravel's config still agree: variables, {% if queue != 'sync' %}queue timeouts, {% endif %}upload limits |
-| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
+{% if user_command %}| `app/Console/Commands/CreateUser.php` | `php artisan users:create`, and its test; see [Logging in](#logging-in) |
+{% endif %}| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
@@ -71,6 +72,31 @@ Mailpit, with every email the app sends: `http://localhost:8025`{% endif %}
 2. Put its client ID and API key in `.env`, as `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`, and run `docker compose restart app`.
 
 Staging and production need the same two variables, and `<APP_URL>/authenticate` as a redirect URI. Use another WorkOS environment for production than for the rest: each has its own users and keys.
+
+{% elif user_command %}## Logging in
+
+The app has no registration page, so create the first account yourself:
+
+```bash
+# development
+docker compose exec app php artisan users:create --email=you@example.com
+
+# production, once the stack is up
+docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan users:create --email=you@example.com
+```
+
+It emails a link to choose a password, which works once and expires after 60 minutes. Until then nobody can log in to the account.
+
+| Option | Effect |
+|---|---|
+| `--name="Ana Silva"` | The person's name, otherwise asked for |
+| `--print` | Shows the link instead of emailing it. Staging{% if not mailpit %} and development always do{% else %} always does{% endif %}, since emails only go to the log there |
+| `--interactive` | Asks for the password in a hidden prompt instead of sending a link, for your own account |
+| `--resend` | Sends a new link to an account that exists already, the way back in for someone locked out. The previous link stops working |
+
+For an account that exists already, the command changes nothing unless you pass `--resend`. It takes no password from an option or a variable, where one would stay behind, so never add one to `.env` or the stack. In Portainer, run `php artisan users:create` in the console of the `app` container, as the user `www-data`.
+
+Every account and link leaves a log line with the user's id, the system user and the host. In staging and production the command's log goes to your terminal, not to the container's output.
 
 {% endif %}## Useful commands
 
@@ -336,7 +362,7 @@ If someone may have read the variables, replace the secrets:
 
 If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ {'mysql': 'MySQL', 'mariadb': 'MariaDB', 'sqlite': 'SQLite'}[db] }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
 
-Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
+Nothing else runs for you: seeding, creating the first account{% if user_command %} (see [Logging in](#logging-in)){% endif %} and similar one-off tasks are yours to run once the stack is up, against the running container:
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan <command>
