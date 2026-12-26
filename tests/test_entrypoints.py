@@ -17,8 +17,8 @@ from services import installer_service
 
 ENTRYPOINTS = [("v1", "entrypoint.sh"), ("v2", "docker/dev.entrypoint.sh")]
 ALL_ENTRYPOINTS = [*ENTRYPOINTS, ("v2", "docker/prod.entrypoint.sh")]
-DBS = ["mysql", "postgres", "sqlite"]
-SERVER_DBS = ["mysql", "postgres"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
+SERVER_DBS = ["postgres", "mariadb", "mysql"]
 
 
 @pytest.fixture
@@ -141,6 +141,8 @@ def test_an_unreachable_database_is_reported_with_the_connection_error(client, t
 
     assert result.returncode != 0
     assert events == ["check"] * 30
+    # Each retry says why, so a wrong password shows at once and not after the last attempt.
+    assert result.stdout.count("Not ready yet (SQLSTATE[HY000] [2002] Connection refused), retrying") == 29
     assert result.stdout.rstrip().endswith("SQLSTATE[HY000] [2002] Connection refused")
 
 

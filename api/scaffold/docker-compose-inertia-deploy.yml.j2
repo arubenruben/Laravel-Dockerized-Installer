@@ -5,9 +5,13 @@
 # excludes it), so every runtime setting comes from the x-app-environment block
 # below, which {% if background %}`app`{{ ',' if background | length > 1 else ' and' }} `{{ background | join('` and `') }}` share{% else %}`app` uses{% endif %}.
 #
+{% if ci_provider == 'none' -%}
 # Deploying — either build the image on this host:
 #   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --build
 # or use an image pushed by CI (APP_IMAGE is the repository, IMAGE_TAG the tag):
+{% else -%}
+# Deploying — use an image pushed by CI (APP_IMAGE is the repository, IMAGE_TAG the tag):
+{% endif -%}
 #   export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
 #   docker compose -f docker-compose.{{ env_suffix }}.yml pull
 #   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --no-build
@@ -17,8 +21,9 @@
 # given them, `up` would look for `{{ app_slug }}:latest` instead of the pulled image.
 {% else -%}
 # IMAGE_TAG has no default, so that a deploy always says what it runs: use the tag of one
-# commit, not one that moves (`latest`, a branch). An image built here needs one too, e.g.
-# IMAGE_TAG=local. Keep both set (exported, or in the env file) for every `docker compose` call.
+# commit, not one that moves (`latest`, a branch). Keep both set (exported, or in the env
+# file) for every `docker compose` call. This file never builds the image: Compose would do
+# so when it cannot find the tag, and run this host's code under the name of another commit.
 {% endif -%}
 #
 # This stack is its own Compose project, `{{ app_slug }}-{{ env_suffix }}`. The other environment's file
@@ -105,12 +110,14 @@ x-app-environment: &app-environment
   # Browsers send the session cookie over https only. `false` is for a deploy that is
   # reached over plain http: there, nobody could log in.
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
+  # `true` makes the app add security headers to every response (config/security.php).
+  SECURITY_HEADERS: ${SECURITY_HEADERS:-false}
   # The image has no .env, so without these config/app.php would fall back to `en`.
   # `{{ locale }}` is the locale the project was generated with; set either variable at deploy time to change it.
   APP_LOCALE: ${APP_LOCALE:-{{ locale }}}
   APP_FALLBACK_LOCALE: ${APP_FALLBACK_LOCALE:-{{ locale }}}
-{% if db == 'mysql' %}
-  DB_CONNECTION: mysql
+{% if db in ('mysql', 'mariadb') %}
+  DB_CONNECTION: {{ db }}
 {%- if proxy_network %}
   # Not `db`: `app` could reach the `db` of another stack on the `{{ proxy_network }}` network.
 {%- endif %}
@@ -133,7 +140,7 @@ x-app-environment: &app-environment
   DB_CONNECTION: sqlite
   DB_DATABASE: /var/www/html/database/data/database.sqlite
 {% endif %}
-{% if scheduler and queue != 'sync' %}
+{% if housekeeping and queue != 'sync' %}
   # How long the scheduler keeps failed jobs and finished batches (config/retention.php).
   FAILED_JOBS_RETENTION_DAYS: ${FAILED_JOBS_RETENTION_DAYS:-30}
 {% endif %}
@@ -178,8 +185,12 @@ x-app-environment: &app-environment
 # What {{ background | join(' and ') }} {{ 'have' if background | length > 1 else 'has' }} in common.
 x-background-service: &background-service
   <<: [*app-image, *service-defaults]
+{% if ci_provider == 'none' %}
   # Built or pulled by `app`; never build it or pull it separately. Pulling it too
   # would race `app`, and a second build of the same image can crash BuildKit.
+{% else %}
+  # Pulled by `app`; pulling it here too would race `app`.
+{% endif %}
   pull_policy: never
   # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
   # minimal PID 1 that forwards the signal and reaps child processes.
@@ -207,10 +218,12 @@ x-background-service: &background-service
 services:
   app:
 {% if background %}
-    # The only service that builds; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the image this one built or pulled.
+    # The only service that {{ 'builds' if ci_provider == 'none' else 'pulls the image' }}; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the {{ 'image this one built or pulled' if ci_provider == 'none' else 'one this pulled' }}.
 {% endif %}
     <<: [*app-image, *service-defaults]
+{%- if ci_provider == 'none' %}
     build: .
+{%- endif %}
 {%- if proxy_network %}
     # No published port: the reverse proxy on the `{{ proxy_network }}` network reaches this
     # container at http://{{ app_slug }}-{{ env_suffix }}:80, the alias below. Not at `app`: Compose registers
@@ -278,7 +291,7 @@ services:
 {% else %}
       - queue:work
       # In priority order: a queue is only read while the ones before it are empty.
-      - --queue={{ worker_queues }}
+      - "--queue={{ worker_queues }}"
       - --sleep=3
       - --tries=3
       - --max-time=3600
@@ -339,9 +352,9 @@ services:
       MYSQL_DATABASE: laravel
       MYSQL_USER: laravel
       MYSQL_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
-      # Only read on the first start, when MySQL creates the database; without it that start
-      # fails. Nothing uses it afterwards, so remove it from the environment then.
-      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-}
+      # Nothing here uses `root`, so nobody has to choose or keep its password: MySQL
+      # makes one up when it creates the database, and writes it to this container's log.
+      MYSQL_RANDOM_ROOT_PASSWORD: "1"
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
@@ -377,6 +390,41 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "laravel", "-d", "laravel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${DB_CPU_LIMIT:-1.0}"
+          memory: ${DB_MEM_LIMIT:-512M}
+        reservations:
+          cpus: "${DB_CPU_RESERVATION:-0.25}"
+          memory: ${DB_MEM_RESERVATION:-256M}
+{% elif db == 'mariadb' %}
+  db:
+    <<: *service-defaults
+    image: mariadb:12.3
+{%- if proxy_network %}
+    networks:
+      default:
+        aliases:
+          - {{ own }}db
+{%- endif %}
+    environment:
+      MARIADB_DATABASE: laravel
+      MARIADB_USER: laravel
+      MARIADB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      # Nothing here uses `root`, so nobody has to choose or keep its password: MariaDB
+      # makes one up when it creates the database, and writes it to this container's log.
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      # Upgrade the data when a newer image starts on it.
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 5

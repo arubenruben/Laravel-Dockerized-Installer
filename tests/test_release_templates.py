@@ -47,7 +47,7 @@ def _get_release(client: TestClient, **params) -> zipfile.ZipFile:
     return zipfile.ZipFile(io.BytesIO(response.content))
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres", "sqlite"])
+@pytest.mark.parametrize("db", ["sqlite", "postgres", "mariadb", "mysql"])
 @pytest.mark.parametrize("dest_path", [dest for _, dest in TEMPLATES])
 def test_release_renders_every_template(client, db, dest_path):
     archive = _get_release(client, db=db)

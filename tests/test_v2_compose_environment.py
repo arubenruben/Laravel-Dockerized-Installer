@@ -27,7 +27,7 @@ from main import app
 from services import installer_service
 from services.installer_service import compose_default, yaml_quote
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
 # Every variable the stacks refuse to start without, for the options used below.
@@ -35,7 +35,6 @@ REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
     "DB_PASSWORD": "db-secret",
-    "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
     "MAIL_HOST": "smtp.example.com",
     "MAIL_PORT": "587",
@@ -205,9 +204,7 @@ def test_database_containers_refuse_to_start_without_a_password(client, stack):
     postgres = _compose(client, stack, db="postgres")["services"]["db"]["environment"]
 
     assert mysql["MYSQL_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
-    # MySQL itself refuses to create a database without it, and never reads it again. Requiring it
-    # here would keep it among the deploy's variables for good.
-    assert mysql["MYSQL_ROOT_PASSWORD"] == "${DB_ROOT_PASSWORD:-}"
+    assert "MYSQL_ROOT_PASSWORD" not in mysql
     assert postgres["POSTGRES_PASSWORD"] == "${DB_PASSWORD:?DB_PASSWORD must be set}"
 
 
@@ -297,6 +294,18 @@ def test_only_production_refuses_to_start_without_a_mail_server(client, tmp_path
     assert f"required variable {missing} is missing a value: {PRODUCTION_MESSAGES[missing]}" in prod.stderr
     stage = _compose_config(tmp_path, _stack_text(client, "docker-compose.stage.yml"), env)
     assert stage.returncode == 0, stage.stderr
+
+
+def test_production_starts_for_a_mail_server_without_a_login_as_the_readme_says(client, tmp_path):
+    readme = _stack_text(client, "README.md")
+    assert "set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`" in readme
+
+    env = {**REQUIRED, "MAIL_USERNAME": "null", "MAIL_PASSWORD": "null"}
+    result = _compose_config(tmp_path, _stack_text(client, PROD), env, "--format", "json")
+    assert result.returncode == 0, result.stderr
+    environment = json.loads(result.stdout)["services"]["app"]["environment"]
+    # Text, which Laravel's env() turns into a real null: then it does not log in.
+    assert (environment["MAIL_USERNAME"], environment["MAIL_PASSWORD"]) == ("null", "null")
 
 
 @pytest.mark.parametrize("stack", STACKS)

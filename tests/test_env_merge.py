@@ -427,7 +427,7 @@ def test_release_still_writes_the_legacy_keys(release_client, name):
     assert "SESSION_DRIVER=file\n" in text
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres", "sqlite"])
+@pytest.mark.parametrize("db", ["sqlite", "postgres", "mariadb", "mysql"])
 def test_release_env_has_no_blank_lines_and_ends_with_a_newline(release_client, db):
     text = _get_release(release_client, db=db).read(RELEASE_ROOT + ".env").decode()
 
