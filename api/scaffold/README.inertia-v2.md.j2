@@ -62,7 +62,16 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 {% endif %}{% if telescope %}| Laravel Telescope | yes (dev only) |
 {% endif %}
 
-## Useful commands
+{% if auth_provider == 'workos' %}## Logging in
+
+[WorkOS](https://workos.com) handles the login, so nobody can log in before the app is connected to it:
+
+1. In the WorkOS dashboard, create an application, or use the one of its staging environment. Add `http://localhost:{{ app_port }}/authenticate` to its redirect URIs.
+2. Put its client ID and API key in `.env`, as `WORKOS_CLIENT_ID` and `WORKOS_API_KEY`, and run `docker compose restart app`.
+
+Staging and production need the same two variables, and `<APP_URL>/authenticate` as a redirect URI. Use another WorkOS environment for production than for the rest: each has its own users and keys.
+
+{% endif %}## Useful commands
 
 ```bash
 # Stop containers
@@ -236,7 +245,9 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 | `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
-{% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
+{% if auth_provider == 'workos' %}| `WORKOS_CLIENT_ID`, `WORKOS_API_KEY` | yes | — | The application in the WorkOS dashboard that handles the login; see [Logging in](#logging-in) |
+| `WORKOS_REDIRECT_URL` | no | `<APP_URL>/authenticate` | Where WorkOS sends people after the login. It has to be one of the application's redirect URIs |
+{% endif %}{% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
 {% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
@@ -258,7 +269,7 @@ Everything that is not required has a default. `.env.prod.example` and `.env.sta
 
 ### Email
 
-The app emails password-reset links and, depending on its options, verification links and codes. Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
+{% if auth_provider == 'workos' %}WorkOS sends the emails of the login, and the app sends its own. {% else %}The app emails password-reset links and, depending on its options, verification links and codes. {% endif %}Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
 
 Staging writes emails to the log instead, at level `debug`: read them with `docker compose -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
 
@@ -287,8 +298,8 @@ For images from a registry, give each one its own tag, such as the commit, rathe
 
 Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path (pasting the file only works once `build: .` is removed from `app` and the image comes from a registry), and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
 
-- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
-- **Settings:** `APP_URL`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, `APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry, and any other optional variable you want to change.
+- **Secrets:** `APP_KEY`{% if auth_provider == 'workos' %}, `WORKOS_API_KEY`{% endif %}{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
+- **Settings:** `APP_URL`,{% if auth_provider == 'workos' %} `WORKOS_CLIENT_ID`,{% endif %} `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, `APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry, and any other optional variable you want to change.
 
 Never add:
 
@@ -303,6 +314,9 @@ If someone may have read the variables, replace the secrets:
 {%- endif %}
 {%- if queue == 'redis' %}
 - `REDIS_PASSWORD`: change it in Portainer and redeploy.
+{%- endif %}
+{%- if auth_provider == 'workos' %}
+- `WORKOS_API_KEY`: create a new one in the WorkOS dashboard, change it in Portainer and redeploy, then delete the old one.
 {%- endif %}
 - `MAIL_PASSWORD`: create a new one at the mail provider.
 

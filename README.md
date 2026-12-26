@@ -79,8 +79,8 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `starter_kit` | `react` \| `vue` \| `livewire` \| `livewire-class-components` | `react` | Inertia.js starter kit (`laravel new` flags: `--react`, `--vue`, `--livewire`, `--livewire-class-components`) |
-| `auth_provider` | `laravel` \| `workos` | `laravel` | Authentication provider — Laravel built-in (Breeze) or WorkOS AuthKit |
-| `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`) |
+| `auth_provider` | `laravel` \| `workos` | `laravel` | Authentication provider: the kit's own login, or WorkOS AuthKit, for which you need an account there. `workos` can't be combined with `auth_features` or with the `livewire-class-components` kit |
+| `teams` | `boolean` | `false` | Add multi-tenancy teams support (`--teams`). Not available in the `livewire-class-components` kit |
 | `testing_framework` | `phpunit` \| `pest` | `phpunit` | Testing framework to scaffold |
 | `install_boost` | `boolean` | `false` | Add `laravel/boost`, for AI-assisted coding, to the project's `require-dev`. The generated README explains how to configure your AI agents with it |
 | `auth_features` | `string[]` | `[]` | Authentication features to enable. Repeat the parameter for multiple values. Valid values: `email-verification`, `registration`, `2fa`, `passkeys`, `password-confirmation` |
@@ -108,7 +108,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`, and the slugified `app_name` can have at most 51 characters, so that the host names stay valid. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
 
-Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
+Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value, or options that exclude each other. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
 
 **Archive contents:**
 

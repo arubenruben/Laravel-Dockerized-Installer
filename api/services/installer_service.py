@@ -1017,6 +1017,21 @@ def _gitignore(project_dir: Path, *names: str) -> None:
     gitignore.write_text(content + separator + "".join(f"{name}\n" for name in missing))
 
 
+def _format_code(project_dir: Path, env: dict) -> None:
+    """Run the kit's own formatters over the patched files, as chisel does in the other kits."""
+    _run(["composer", "lint"], cwd=project_dir, env=env, timeout=120)
+    package_json = project_dir / "package.json"
+    if package_json.is_file() and "check:fix" in json.loads(package_json.read_text()).get("scripts", {}):
+        # The check resolves imports, and those of the routes are generated files.
+        _run(
+            ["php", "artisan", "wayfinder:generate", "--with-form", "--no-interaction"],
+            cwd=project_dir,
+            env=env,
+            timeout=60,
+        )
+        _run(["npm", "run", "check:fix"], cwd=project_dir, env=env, timeout=120)
+
+
 def _build_env() -> dict[str, str]:
     """Return an os.environ copy augmented with the Composer global bin dir."""
     env = os.environ.copy()
@@ -1165,6 +1180,7 @@ def _build_inertia_project_zip_sync(
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
        sculpts the project according to the requested auth features (default: none).
+       Skipped with ``auth_provider == "workos"``, whose kits have no such command.
        For Pest, the remaining PHPUnit tests are then converted with
        ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
     6. Read the generated APP_KEY; render and write Docker scaffold files.
@@ -1376,17 +1392,22 @@ def _build_inertia_project_zip_sync(
         _run(npm_install, cwd=project_dir, env=env, timeout=300)
 
         # ── 5. Sculpt auth features via chisel ───────────────────────────────
-        # Default: no features. Pass explicit list to select specific ones.
-        auth_features: list[str] = [
-            f for f in context.get("auth_features", []) if f in AUTH_FEATURE_KEYS
-        ]
-        answers_json = json.dumps({"auth_features": auth_features})
-        _run(
-            ["php", "artisan", "install:features", "--no-interaction", f"--answers={answers_json}"],
-            cwd=project_dir,
-            env=env,
-            timeout=300,
-        )
+        # Default: no features. Pass explicit list to select specific ones. The WorkOS
+        # kits have neither chisel nor these features: WorkOS handles the login. There
+        # only the formatting that chisel ends with is left to do.
+        if context.get("auth_provider") == "workos":
+            _format_code(project_dir, env)
+        else:
+            auth_features: list[str] = [
+                f for f in context.get("auth_features", []) if f in AUTH_FEATURE_KEYS
+            ]
+            answers_json = json.dumps({"auth_features": auth_features})
+            _run(
+                ["php", "artisan", "install:features", "--no-interaction", f"--answers={answers_json}"],
+                cwd=project_dir,
+                env=env,
+                timeout=300,
+            )
 
         # The config files are final now, and the Pest conversion comes next.
         _write_deploy_config_test(project_dir, templates, {**context, "app_key": "", "app_slug": app_name})

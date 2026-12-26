@@ -86,7 +86,8 @@ async def new_inertia(
         default="laravel",
         description=(
             "Authentication provider. `laravel` uses Laravel's built-in auth (Breeze). "
-            "`workos` integrates WorkOS AuthKit."
+            "`workos` integrates WorkOS AuthKit: it needs an account there, and can't be combined "
+            "with `auth_features` or with the `livewire-class-components` kit."
         ),
     ),
     teams: bool = Query(
@@ -268,6 +269,17 @@ async def new_inertia(
         raise HTTPException(
             status_code=422,
             detail=f"Unknown auth_features: {unknown}. Valid values: {sorted(AUTH_FEATURE_KEYS)}",
+        )
+
+    if auth_provider == "workos" and auth_features:
+        raise HTTPException(
+            status_code=422,
+            detail="auth_features can't be combined with auth_provider=workos: WorkOS handles the login.",
+        )
+    if starter_kit == "livewire-class-components" and (auth_provider == "workos" or teams):
+        raise HTTPException(
+            status_code=422,
+            detail="The livewire-class-components kit has no WorkOS or teams version. Use starter_kit=livewire.",
         )
 
     if horizon and queue != "redis":
