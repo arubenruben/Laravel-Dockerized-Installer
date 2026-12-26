@@ -87,7 +87,7 @@ docker compose exec worker php artisan horizon:terminate
 
 ### Environment variables in development
 
-A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request{% if queue != 'sync' %}; restart the worker (`docker compose restart worker`) for it to see the change{% endif %}.
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %}{% if scheduler %}, scheduled tasks{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. After changing any other variable in `.env`, run `docker compose restart app{% for service in background %} {{ service }}{% endfor %}`: {% if background %}the running containers keep the values they{% else %}the running server keeps the values it{% endif %} started with.
 
 ## Queue
 {% if queue == 'sync' %}
@@ -129,7 +129,7 @@ Jobs are stored in the `jobs` table, created by the starter kit's migration. To 
 
 **Queues.** The worker processes {% if ',' in worker_queues %}these queues{% if not horizon %}, in priority order{% endif %}: `{{ worker_queues | replace(',', '`, `') }}`. {% if horizon %}Horizon divides its processes between them by workload (`balance` in `config/horizon.php`), so their order is not a strict priority{% else %}A queue is only read while the ones before it are empty{% endif %}{% else %}only the `{{ worker_queues }}` queue{% endif %}. A job sent to any other queue (`->onQueue('…')`) waits until a worker processes it, so when you add a queue, add it to {% if horizon %}`queue` in `config/horizon.php`{% else %}`--queue` in the `worker` command of each Compose file{% endif %}.
 
-**Scaling.** {% if horizon %}Horizon starts and stops its own worker processes: set `maxProcesses` in `config/horizon.php`, not the number of `worker` containers.{% else %}`QUEUE_WORKERS=3` runs three `worker` containers in staging or production. Each processes one job at a time, so the order in which jobs finish is no longer guaranteed. The CPU and memory limits apply to each container.{% endif %}
+**Scaling.** {% if horizon %}Horizon starts and stops its own worker processes: set `maxProcesses` in `config/horizon.php`, not the number of `worker` containers.{% else %}`QUEUE_WORKERS=3` runs three `worker` containers in staging or production. Each processes one job at a time, so the order in which jobs finish is no longer guaranteed. The CPU and memory limits apply to each container.{% if db == 'sqlite' %} SQLite allows one write at a time, so several workers can run into "database is locked" errors: keep `QUEUE_WORKERS` at 1, or use MySQL or Postgres.{% endif %}{% endif %}
 
 **Long jobs.** Three limits have to stay in this order: job timeout < `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER` and job timeout < `WORKER_STOP_GRACE_PERIOD`. Raise the last two before {% if horizon %}`timeout` in `config/horizon.php`{% else %}`WORKER_TIMEOUT`{% endif %}.
 {%- endif %}
@@ -137,7 +137,8 @@ Jobs are stored in the `jobs` table, created by the starter kit's migration. To 
 
 ## Scheduled tasks
 
-The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due. The project comes with housekeeping for tables that otherwise grow forever:
+The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due.
+{%- if housekeeping %} The project comes with housekeeping for tables that otherwise grow forever:
 
 | Task | When | Purpose |
 |---|---|---|
@@ -150,6 +151,10 @@ The `scheduler` service of every stack runs `php artisan schedule:work`, which r
 {% endif -%}
 {% if horizon -%}
 | `horizon:snapshot` | every five minutes | Fills the metrics graphs of the Horizon dashboard |
+{% endif -%}
+{% elif queue != 'sync' %} No housekeeping is scheduled, so failed jobs stay in the database until you delete them (`php artisan queue:prune-failed`)
+{%- if horizon %} and the metrics graphs of the Horizon dashboard stay empty (they need `horizon:snapshot` every five minutes){% endif %}. Add the tasks you want to `routes/console.php`.
+{% else %}
 {% endif %}
 ```bash
 # the tasks and when each runs next
@@ -179,7 +184,7 @@ If a job can run longer than 60 s, raise `timeout` for its supervisor in `config
 
 ## Laravel Boost
 
-[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so run its installer once, with the containers running, and pick them:
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so every developer runs its installer once in their own clone, with the containers running, and picks theirs. The files it creates are git-ignored, so they don't reach the rest of the team:
 
 ```bash
 docker compose exec app php artisan boost:install
@@ -230,7 +235,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
 {% endif %}{% if queue != 'sync' %}| `WORKER_STOP_GRACE_PERIOD` | no | `90s` | How long a deploy waits for the running job to finish; see [Queue](#queue) |
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
-{% endif %}{% if scheduler and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
+{% endif %}{% if housekeeping and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
 
 Everything else the app needs has a default, so the minimum for this project is an env file like this one (replace every `change-me`; keep the file on the deploy host or in your secret store, not in the repository):
@@ -345,6 +350,8 @@ Staging and production can join the network at the same time, because their alia
 
 Have the proxy send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` (most do by default). The app trusts them (`trustProxies` in `bootstrap/app.php`), so it sees the real client IP and scheme. It believes them only from the addresses in `config/trustedproxy.php`, which by default are the private and loopback ranges: that covers the proxy on this network, but also every other container on it, so only attach containers you trust. If your proxy connects from a public address, or to accept only the proxy's own address, set `TRUSTED_PROXIES` to a comma-separated list of addresses or CIDR ranges. Do not set it to `*`: any client could then choose the IP address the app sees, and get around per-IP rate limits such as the login throttle.
 
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
+
 Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 To check the wiring from another container on the network (the `/up` health route answers `200`):
@@ -356,6 +363,8 @@ docker run --rm --network {{ proxy_network }} curlimages/curl -sSf -o /dev/null 
 The stacks serve plain HTTP and do not terminate TLS. For anything beyond a trial, put a TLS-terminating reverse proxy (Traefik, Caddy, nginx, …) in front of the published port (`APP_PORT`) and point your domain at the proxy. Have it send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For`: the app trusts them (`trustProxies` in `bootstrap/app.php`), so it sees the real client IP and scheme. It believes them only from the addresses in `config/trustedproxy.php`, which by default are the private and loopback ranges: that covers a proxy on the same host, which reaches the published port through the Docker bridge gateway. If your proxy connects from a public address, or to accept only the proxy's own address, set `TRUSTED_PROXIES` to a comma-separated list of addresses or CIDR ranges. Do not set it to `*`: any client could then choose the IP address the app sees, and get around per-IP rate limits such as the login throttle.
 
 Some Docker setups (Docker Desktop, or the userland proxy) make every connection to a published port come from that gateway, so do not expose the port to untrusted clients directly.
+
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
 
 Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
@@ -395,7 +404,7 @@ PHP and the operating system are part of the image, so a security update reaches
    docker compose -f docker-compose.prod.yml exec app php -v
    ```
 
-PHP must be at least 8.3.36, 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
+PHP must be at least 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
 
 ## Storage and persistent data
 

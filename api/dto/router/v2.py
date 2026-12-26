@@ -12,7 +12,6 @@ from services.installer_service import (
 )
 from services.php_versions import (
     DEFAULT_PHP_VERSION,
-    INERTIA_MINIMUM_PHP_BRANCH,
     PHP_VERSION_DESCRIPTION,
     PHP_VERSION_PATTERN,
     php_version_error,
@@ -198,9 +197,15 @@ async def new_inertia(
         default=True,
         description=(
             "Add a `scheduler` service to every stack that runs the tasks in `routes/console.php` "
-            "(`php artisan schedule:work`), and schedule housekeeping there: pruning failed jobs and "
-            "Telescope entries, `model:prune` and Horizon's metrics, as the other options require. "
-            "Without it nothing scheduled ever runs."
+            "(`php artisan schedule:work`). Without it nothing scheduled ever runs."
+        ),
+    ),
+    housekeeping: bool = Query(
+        default=False,
+        description=(
+            "Schedule housekeeping in `routes/console.php`: deleting old failed jobs, finished batches "
+            "and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. "
+            "Requires `scheduler=true`."
         ),
     ),
     telescope: bool = Query(
@@ -263,7 +268,7 @@ async def new_inertia(
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the dev containers start.
     """
-    if error := php_version_error(php_version, minimum_branch=INERTIA_MINIMUM_PHP_BRANCH):
+    if error := php_version_error(php_version):
         raise HTTPException(status_code=422, detail=error)
 
     unknown = [f for f in auth_features if f not in AUTH_FEATURE_KEYS]
@@ -275,6 +280,8 @@ async def new_inertia(
 
     if horizon and queue != "redis":
         raise HTTPException(status_code=422, detail="horizon=true requires queue=redis.")
+    if housekeeping and not scheduler:
+        raise HTTPException(status_code=422, detail="housekeeping=true requires scheduler=true.")
 
     template_context = {
         "php_version": php_version,
@@ -290,6 +297,7 @@ async def new_inertia(
         "horizon": horizon,
         "worker_queues": worker_queues,
         "scheduler": scheduler,
+        "housekeeping": housekeeping,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,
