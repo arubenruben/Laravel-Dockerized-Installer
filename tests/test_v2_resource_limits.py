@@ -216,7 +216,7 @@ def test_readme_override_resets_exactly_the_limited_services(client, db, queue):
     override = yaml.load(_readme_override(readme), Loader=_ResetLoader)  # noqa: S506 - SafeLoader subclass
 
     assert override == {"services": {name: {"deploy": "!reset"} for name in _expected_limits(db, queue)}}
-    assert "docker compose -f docker-compose.prod.yml -f docker-compose.no-limits.yml up -d" in readme
+    assert "docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.no-limits.yml up -d" in readme
     assert "cannot enter cgroupv2 ... in threaded mode" in readme
 
 

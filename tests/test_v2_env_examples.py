@@ -62,7 +62,9 @@ def _sections(example: str) -> dict[str, dict[str, str]]:
 @deploy_stack
 def test_an_example_lists_every_variable_of_its_stack_once(client, stack, params):
     files = _files(client, **params)
-    code = "\n".join(line for line in files[stack].splitlines() if not line.lstrip().startswith("#"))
+    # The line that recognises the development `.env` sets nothing.
+    prose = ("#", "x-not-the-development-env:")
+    code = "\n".join(line for line in files[stack].splitlines() if not line.lstrip().startswith(prose))
     sections = _sections(files[EXAMPLES[stack]])
 
     names = [name for section in sections.values() for name in section]

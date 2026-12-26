@@ -255,7 +255,9 @@ The image contains no `.env` (`.dockerignore` excludes it) and these stacks moun
 1. the shell environment of the `docker compose` command;
 2. an env file: the one given with `--env-file <path>`, otherwise a file named exactly `.env` next to the Compose file. `--env-file` replaces the default `.env`; it does not add to it.
 
-A file with any other name (`.env.docker`, `.env.prod`, …) is **silently ignored** unless you pass it with `--env-file`: its variables then resolve to their defaults or, for the required ones, to an error. Without `--env-file`, the `.env` generated for development in the project directory is read as well, and its dev values (`APP_URL=http://localhost:{{ app_port }}`{% if db != 'sqlite' %}, `DB_PASSWORD=secret`{% endif %}, `MAIL_MAILER=log`, the development `APP_KEY`) satisfy the required-variable checks for those variables, so forgetting one of them does not stop the deploy: it runs with the dev value. Staging and production are separate environments, so give each its own secrets in its own file and pass it explicitly:
+A file with any other name (`.env.docker`, `.env.prod`, …) is **silently ignored** unless you pass it with `--env-file`: its variables then resolve to their defaults or, for the required ones, to an error. Without `--env-file`, Compose finds the `.env` of development, with its own `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD=secret`{% endif %} and a localhost `APP_URL`. So that a deploy cannot start with those, every command then stops with `These are the settings of the development .env`: Compose recognises the file by its `APP_DEBUG`, which a deploy does not need, because the stacks set it to `false` themselves. To start a stack with the development settings on purpose, for a trial on your own machine, set `ALLOW_DEVELOPMENT_ENV=1`.
+
+Staging and production are separate environments, so give each its own secrets in its own file and pass it explicitly:
 
 ```bash
 # start from the list of variables, then fill in the required ones (git ignores .env.prod and .env.stage)
@@ -267,7 +269,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml config
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
 
-Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `down` included, so pass the same `--env-file` to all of them (or export the variables); without it they stop at the first required variable that is missing. `config` also prints your secrets, so do not paste its output anywhere. In an env file a `$` in a value starts a placeholder: single-quote the value (`MAIL_PASSWORD='pa$ss'`) or write `$$`.
+Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `down` included, so pass the same `--env-file` to all of them, or set it once for the shell with `export COMPOSE_ENV_FILES=.env.prod`. `config` also prints your secrets, so do not paste its output anywhere. In an env file a `$` in a value starts a placeholder: single-quote the value (`MAIL_PASSWORD='pa$ss'`) or write `$$`.
 
 ### Environment variables
 
@@ -309,20 +311,20 @@ Everything that is not required has a default. `.env.prod.example` and `.env.sta
 
 {% if auth_provider == 'workos' %}WorkOS sends the emails of the login, and the app sends its own. {% else %}The app emails password-reset links and, depending on its options, verification links and codes. {% endif %}Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
 
-Staging writes emails to the log instead, at level `debug`: read them with `docker compose -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
+Staging writes emails to the log instead, at level `debug`: read them with `docker compose --env-file .env.stage -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
 
 ### Deploying
 
-Two ways to deploy (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
+Two ways to deploy (staging has its own two files, see [Configuration](#configuration)):
 
 ```bash
 # build the image on the host
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 
 # or use an image that you pushed to a registry
 export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --no-build
+docker compose --env-file .env.prod -f docker-compose.prod.yml pull
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --no-build
 ```
 
 The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.
@@ -458,8 +460,8 @@ PHP and the operating system are part of the image, so a security update reaches
 2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
 
    ```bash
-   docker compose -f docker-compose.prod.yml build --pull
-   docker compose -f docker-compose.prod.yml up -d
+   docker compose --env-file .env.prod -f docker-compose.prod.yml build --pull
+   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
    ```
 
    If the image comes from a registry, run `docker build --pull` where you build it, push it under a new tag and deploy that tag.
@@ -467,14 +469,14 @@ PHP and the operating system are part of the image, so a security update reaches
 3. Check the version the containers run:
 
    ```bash
-   docker compose -f docker-compose.prod.yml exec app php -v
+   docker compose --env-file .env.prod -f docker-compose.prod.yml exec app php -v
    ```
 
 When this project was generated, the oldest releases with the latest security fixes were {{ minimum_php_releases | join(' and ') }}. PHP publishes security fixes several times a year, and its [changelog](https://www.php.net/ChangeLog-8.php) lists them: compare it with your version now and then.
 
 ## Storage and persistent data
 
-Staging and production keep their state in named volumes, so `docker compose -f docker-compose.prod.yml down` followed by `up -d` (without `-v`, which deletes the volumes) loses nothing. Compose prefixes each volume with the project name (`{{ app_slug }}-prod_storage_data`, `{{ app_slug }}-stage_storage_data`, …), so staging and production never share one:
+Staging and production keep their state in named volumes, so `docker compose --env-file .env.prod -f docker-compose.prod.yml down` followed by `up -d` (without `-v`, which deletes the volumes) loses nothing. Compose prefixes each volume with the project name (`{{ app_slug }}-prod_storage_data`, `{{ app_slug }}-stage_storage_data`, …), so staging and production never share one:
 
 | Volume | Mounted at | Holds |
 |---|---|---|
@@ -512,7 +514,7 @@ Do not swap `postgres:16-alpine` for the Debian image (`postgres:16`) on an exis
 In staging and production everything is in the output of the containers, and nothing is written to `storage/logs`: Laravel's log, exceptions included, and nginx's requests and errors are in `app`{% if background %}, and what {{ 'queued jobs' if queue != 'sync' else '' }}{{ ' and ' if background | length > 1 else '' }}{{ 'scheduled tasks' if scheduler else '' }} log is in `{{ background | join('` and `') }}`{% endif %}.
 
 ```bash
-docker compose -f docker-compose.prod.yml logs -f app{% for name in background %} {{ name }}{% endfor %}
+docker compose --env-file .env.prod -f docker-compose.prod.yml logs -f app{% for name in background %} {{ name }}{% endfor %}
 ```
 
 Successful requests to `/up`, which the healthcheck makes every 30 seconds, are left out. Docker keeps the last `CONTAINER_LOG_MAX_FILES` files of `CONTAINER_LOG_MAX_SIZE` for each container (50 MB in total by default) and deletes the output together with the container, so a deploy starts an empty log. To keep it longer, ship it elsewhere: replace the `logging` driver in `x-service-defaults`, or set `LOG_CHANNEL` to one of the channels in `config/logging.php`.
@@ -546,7 +548,7 @@ The variables are `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVA
 
 ```bash
 # give `app` 1 GB of memory; every other service keeps its defaults
-APP_MEM_LIMIT=1G docker compose -f docker-compose.prod.yml up -d
+APP_MEM_LIMIT=1G docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
 ```
 {% if db == 'mysql' %}
 MySQL 8 gets higher defaults than the other services because it can exceed 512M while starting.
@@ -579,7 +581,7 @@ services:
 Pass it after the stack file in every command that starts containers:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f docker-compose.no-limits.yml up -d
+docker compose --env-file .env.prod -f docker-compose.prod.yml -f docker-compose.no-limits.yml up -d
 ```
 
 ## Stack

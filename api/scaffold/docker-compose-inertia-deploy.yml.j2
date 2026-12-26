@@ -6,11 +6,11 @@
 # below, which {% if background %}`app`{{ ',' if background | length > 1 else ' and' }} `{{ background | join('` and `') }}` share{% else %}`app` uses{% endif %}.
 #
 # Deploying — either build the image on this host:
-#   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --build
+#   docker compose --env-file .env.{{ env_suffix }} -f docker-compose.{{ env_suffix }}.yml up -d --build
 # or use an image that you pushed to a registry (APP_IMAGE is the repository, IMAGE_TAG the tag):
 #   export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
-#   docker compose -f docker-compose.{{ env_suffix }}.yml pull
-#   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --no-build
+#   docker compose --env-file .env.{{ env_suffix }} -f docker-compose.{{ env_suffix }}.yml pull
+#   docker compose --env-file .env.{{ env_suffix }} -f docker-compose.{{ env_suffix }}.yml up -d --no-build
 # Without them the image is `{{ app_slug }}:latest`. Keep both set (exported, or in the env
 # file) for every `docker compose` call that starts containers: with only `pull`
 # given them, `up` would look for `{{ app_slug }}:latest` instead of the pulled image.
@@ -31,8 +31,8 @@
 # the one given with `--env-file <path>`, otherwise a file named exactly `.env` next
 # to this file. A differently named file (e.g. `.env.docker`) is silently ignored
 # unless you pass it with --env-file. Shell variables win over the env file.
-# The project's generated .env is read this way too, so its dev values (a localhost
-# APP_URL{% if db != 'sqlite' %}, DB_PASSWORD=secret{% endif %}) apply until you override them.
+# The project's own .env holds the settings of development, so Compose stops when it
+# reads that one (`x-not-the-development-env` below).
 #
 # `docker compose` refuses to start without these: APP_KEY, APP_URL{% if auth_provider == 'workos' %}, WORKOS_CLIENT_ID, WORKOS_API_KEY{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
 # MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS. Everything else has a default.{% else %}.
@@ -40,8 +40,7 @@
 # you configure MAIL_*.{% endif %}
 #
 # Check what Compose resolves before deploying:
-#   docker compose -f docker-compose.{{ env_suffix }}.yml config
-#   docker compose --env-file <path> -f docker-compose.{{ env_suffix }}.yml config
+#   docker compose --env-file .env.{{ env_suffix }} -f docker-compose.{{ env_suffix }}.yml config
 {% if queue != 'sync' %}
 # `worker` reuses the app image and processes queued jobs{% if horizon %} through Laravel Horizon{% endif %}; on stop it gets
 # WORKER_STOP_GRACE_PERIOD (default 90s) to finish its job — keep it above the
@@ -62,6 +61,10 @@ name: {{ app_slug }}-{{ env_suffix }}
 {# Service names are not unique on a shared network, so `app` uses aliases of its own there. #}
 {%- set own = app_slug ~ '-' ~ env_suffix ~ '-' if proxy_network else '' -%}
 {% set app_name_default = '${APP_NAME:-' ~ (app_name | compose_default) ~ '}' %}
+# Without `--env-file`, Compose reads the development .env, whose values would satisfy the
+# checks below. Only that file sets APP_DEBUG: this stack has its own value for it.
+x-not-the-development-env: ${APP_DEBUG:+${ALLOW_DEVELOPMENT_ENV:?These are the settings of the development .env. Pass --env-file .env.{{ env_suffix }}}}
+
 x-app-image: &app-image
   image: ${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}
 
