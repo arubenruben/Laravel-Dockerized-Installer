@@ -296,7 +296,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
 
     for name, service in dev.items():
         _, image, dev_cell, _ = rows[name]
-        ports = [str(port).split(":")[0] for port in service.get("ports", [])]
+        ports = [re.search(r"(\d+)}?:\d+$", str(port)).group(1) for port in service.get("ports", [])]
         # The dev column names every published host port, and says so only when there is one.
         assert all(port in dev_cell for port in ports), (name, ports, dev_cell)
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)

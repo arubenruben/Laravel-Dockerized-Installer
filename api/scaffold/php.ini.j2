@@ -16,6 +16,9 @@ post_max_size = {{ post_max_mb }}M
 ; PHP's default (128M) is tight for image processing and large Inertia payloads.
 memory_limit = 256M
 
+; No PHP version in the responses (X-Powered-By).
+expose_php = Off
+
 ; Defence in depth against CVE-2026-109619 (state left over from one request
 ; reaching the next one served by the same php-fpm worker), on top of the patched
 ; base image. Upload progress runs on any multipart request, even without a
