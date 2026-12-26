@@ -24,6 +24,9 @@ router = APIRouter(prefix="/v2", tags=["v2"])
 
 # What Docker accepts as a network name.
 PROXY_NETWORK_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+# With a proxy network the slugified app name becomes part of host names, and one part of a host
+# name holds at most 63 characters. The longest ending the stacks add is "-stage-redis".
+PROXY_NETWORK_MAX_SLUG_LENGTH = 63 - len("-stage-redis")
 # Queue names separated by commas, as ``queue:work --queue`` takes them.
 WORKER_QUEUES_PATTERN = r"^[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*$"
 # A Laravel locale code: ``pt``, ``fil``, ``pt_BR``.
@@ -141,7 +144,8 @@ async def new_inertia(
             "production `app` services publish no host port; instead they join that network "
             "under the alias `<app-slug>-stage` / `<app-slug>-prod`, which the proxy routes "
             "to (`http://<alias>:80`). `worker`, `db` and `redis` stay on the stack's own "
-            "network. Create the network once with `docker network create <name>`. When "
+            "network. Create the network once with `docker network create <name>`. The slugified "
+            f"`app_name` can then have at most {PROXY_NETWORK_MAX_SLUG_LENGTH} characters. When "
             "omitted, `app` publishes `${APP_PORT}:80` as before. The dev stack is not affected."
         ),
     ),
@@ -285,6 +289,16 @@ async def new_inertia(
     if horizon and queue != "redis":
         raise HTTPException(status_code=422, detail="horizon=true requires queue=redis.")
 
+    app_slug = slugify_app_name(app_name)
+    if proxy_network and len(app_slug) > PROXY_NETWORK_MAX_SLUG_LENGTH:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"app_name is too long for proxy_network: {app_slug!r} has {len(app_slug)} characters, "
+                f"at most {PROXY_NETWORK_MAX_SLUG_LENGTH} fit in the host names of the stacks."
+            ),
+        )
+
     template_context = {
         "php_version": php_version,
         "app_port": str(app_port),
@@ -321,7 +335,6 @@ async def new_inertia(
             detail="Project generation failed. Please try again or report this issue.",
         ) from exc
 
-    app_slug = slugify_app_name(app_name)
     filename = f"laravel-{app_slug}-inertia-{starter_kit}-docker.zip"
     return StreamingResponse(
         output_buffer,
