@@ -7,7 +7,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import subprocess
 import tempfile
 import textwrap
@@ -17,6 +16,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
 
+import psutil
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from services.generation_limits import GENERATION_TIMEOUT
@@ -1051,24 +1051,34 @@ def _build_env() -> dict[str, str]:
 _deadline: ContextVar[float | None] = ContextVar("generation_deadline", default=None)
 
 
+def _kill_tree(process: subprocess.Popen) -> None:
+    """Kill a command and every process that it started."""
+    with suppress(psutil.NoSuchProcess):
+        root = psutil.Process(process.pid)
+        root.suspend()  # it can't start another one meanwhile
+        for child in root.children(recursive=True):
+            with suppress(psutil.NoSuchProcess):
+                child.kill()
+        root.kill()
+    process.wait()
+
+
 def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: bool = True) -> None:
     """
     Run a command for at most ``timeout`` seconds, or until the generation's deadline.
 
-    Composer and npm start more processes. The command gets a process group of its own,
-    so that all of them are killed when time is up, not just the first.
+    Composer and npm start more processes, and all of them are killed when time is up.
+    They stay in the server's process group, so that Ctrl+C stops them too.
     """
     deadline = _deadline.get()
     remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
     if remaining <= 0:
         raise subprocess.TimeoutExpired(cmd, 0)
-    process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, start_new_session=True)
+    process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL)
     try:
         returncode = process.wait(timeout=remaining)
     except BaseException:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+        _kill_tree(process)
         raise
     if check and returncode:
         raise subprocess.CalledProcessError(returncode, cmd)

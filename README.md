@@ -232,14 +232,14 @@ Generating a project (`/v1/new-inertia`, `/v2/new-inertia`) runs Composer and np
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time. While that many are running, another request gets a `503` |
-| `GENERATION_RATE_LIMIT` | `5` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` turns the limit off, e.g. on your own machine |
+| `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time, by all clients together. While that many are running, another request gets a `503` |
+| `GENERATION_RATE_LIMIT` | `0`; `5` in the Docker image | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
 `429` and `503` come with a `Retry-After` header. The counts are kept in memory, per server process.
 
-**Behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
+**With an hourly limit behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
 
 ---
 
