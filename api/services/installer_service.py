@@ -61,6 +61,7 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
     ),
     ("nginx.conf.j2", "docker/nginx.conf"),
     ("php.ini.j2", "docker/php/app.ini"),
+    ("php-fpm.conf.j2", "docker/php/fpm.conf"),
     ("dev.entrypoint.sh.j2", "docker/dev.entrypoint.sh"),
     ("prod.entrypoint.sh.j2", "docker/prod.entrypoint.sh"),
     ("dockerignore.j2", ".dockerignore"),
@@ -587,6 +588,33 @@ def _configure_security_headers(project_dir: Path) -> None:
         target = project_dir / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
+
+
+_STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
+
+
+def _configure_stderr_log_stream(project_dir: Path) -> None:
+    """
+    Let ``LOG_STDERR_STREAM`` choose where the ``stderr`` log channel writes to.
+
+    Laravel's scheduler redirects the output of every command it runs to ``/dev/null``. With
+    ``LOG_CHANNEL=stderr`` that includes the command's log, so its errors would be lost.
+    ``prod.entrypoint.sh`` points the variable at a file descriptor the redirect doesn't touch.
+    """
+    config = project_dir / "config" / "logging.php"
+    if not config.is_file():
+        return
+    original = config.read_text()
+    if "LOG_STDERR_STREAM" in original:
+        return
+    patched = original.replace(_STDERR_LOG_STREAM, "'stream' => env('LOG_STDERR_STREAM', 'php://stderr')", 1)
+    if patched == original:
+        logger.warning(
+            "Could not find the stream of the stderr channel in config/logging.php: what scheduled "
+            "commands log in staging and production will be lost."
+        )
+        return
+    config.write_text(patched)
 
 
 _PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
@@ -1267,6 +1295,7 @@ def _build_inertia_project_zip_sync(
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
         _configure_security_headers(project_dir)
+        _configure_stderr_log_stream(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)

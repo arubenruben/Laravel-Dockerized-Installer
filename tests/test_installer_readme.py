@@ -186,6 +186,7 @@ CLAIMS = [
     ("URL::forceRootUrl", "URL::forceRootUrl"),
     ("URL::forceScheme('https')", "URL::forceScheme('https')"),
     ("`SECURITY_HEADERS=true` (off by default)", "env('SECURITY_HEADERS', false)"),
+    ("`LOG_STDERR_STREAM`", "export LOG_STDERR_STREAM=php://fd/3"),
     ("AddLinkHeadersForPreloadedAssets", "AddLinkHeadersForPreloadedAssets"),
     ("`@fontsource/…`", "@fontsource/"),
     ("`server.host` and `hmr.host`", "hmr: {"),

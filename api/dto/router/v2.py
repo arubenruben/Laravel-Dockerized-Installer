@@ -256,6 +256,7 @@ async def new_inertia(
       dev/stage-prod entrypoint scripts (the latter also has a ``worker`` mode)
     - ``docker/php/app.ini`` – PHP ``upload_max_filesize`` / ``post_max_size`` (from
       ``max_upload_mb``), ``memory_limit`` and request-parsing limits, installed as ``conf.d/zz-app.ini``
+    - ``docker/php/fpm.conf`` – php-fpm settings, installed as ``php-fpm.d/zzz-app.conf``
     - ``.dockerignore`` – excludes ``.git``, ``node_modules``, ``vendor``, ``public/build``,
       ``.env*`` (except ``.env.example``, which the build reads), log files, dev-server files,
       SQLite databases and local uploads from the build context

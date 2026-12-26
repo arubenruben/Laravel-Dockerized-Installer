@@ -32,8 +32,9 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %} |
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
-| `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit and FastCGI header buffers |
+| `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit, FastCGI header buffers and request log |
 | `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
+| `docker/php/fpm.conf` | php-fpm settings (leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
@@ -228,6 +229,8 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
 | `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
 | `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
+| `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
+| `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 | `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
@@ -430,6 +433,18 @@ Staging and production keep their state in named volumes, so `docker compose -f 
 | `redis_data` | `/data` | Redis persistence (queued jobs) |
 {% endif %}
 On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories, gives `www-data` (the user {% if background %}php-fpm and `{{ background | join('` and `') }}` run{% else %}php-fpm runs{% endif %} as) ownership of whatever is not already its own, and creates the `public/storage` link, so files on the `public` disk are served at `/storage/<name>`. Run commands that write to `storage/` as that user (`docker compose exec -u www-data app php artisan …`); anything left root-owned is fixed on the next boot.
+
+## Logs
+
+In staging and production everything is in the output of the containers, and nothing is written to `storage/logs`: Laravel's log, exceptions included, and nginx's requests and errors are in `app`{% if background %}, and what {{ 'queued jobs' if queue != 'sync' else '' }}{{ ' and ' if background | length > 1 else '' }}{{ 'scheduled tasks' if scheduler else '' }} log is in `{{ background | join('` and `') }}`{% endif %}.
+
+```bash
+docker compose -f docker-compose.prod.yml logs -f app{% for name in background %} {{ name }}{% endfor %}
+```
+
+Successful requests to `/up`, which the healthcheck makes every 30 seconds, are left out. Docker keeps the last `CONTAINER_LOG_MAX_FILES` files of `CONTAINER_LOG_MAX_SIZE` for each container (50 MB in total by default) and deletes the output together with the container, so a deploy starts an empty log. To keep it longer, ship it elsewhere: replace the `logging` driver in `x-service-defaults`, or set `LOG_CHANNEL` to one of the channels in `config/logging.php`.
+
+Development keeps Laravel's own default, `storage/logs/laravel.log`.
 
 ## Resource limits
 
