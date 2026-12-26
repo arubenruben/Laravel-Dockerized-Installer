@@ -274,13 +274,13 @@ def test_stack_table_lists_exactly_the_services_of_the_compose_files(client, db,
     rows = _stack_rows(_text(archive, "README.md"))
     dev, stage, prod = (yaml.safe_load(_text(archive, name))["services"] for name in ("docker-compose.yml", *STACKS))
 
-    # Every service of the dev stack is a row and the other way round, ``vite`` being dev-only.
+    # Every service of the dev stack is a row and the other way round, ``vite`` and ``mailpit`` being dev-only.
     assert set(rows) == set(dev)
     # A service is deployed (``yes``) exactly when both deploy stacks define it.
     assert set(stage) == set(prod)
     for name, (_, _, _, deployed) in rows.items():
         assert deployed.startswith("yes") == (name in stage), name
-    assert set(stage) == set(dev) - {"vite"}
+    assert set(stage) == set(dev) - {"vite", "mailpit"}
 
 
 @pytest.mark.parametrize("db", DBS)
@@ -299,7 +299,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)
 
         if "build" in service:
-            assert dockerfile.startswith("FROM php:8.5-fpm-alpine\n")
+            assert dockerfile.startswith("FROM php:8.5-fpm-alpine AS base\n")
             assert "php:8.5-fpm-alpine" in image
         elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
@@ -471,6 +471,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "### Deploying",
         "### Deploying with Portainer",
         "### Commands after a deploy",
+        "### Caches and PHP processes",
         "### Frontend variables (`VITE_*`)",
     ]
     for text in (
@@ -507,14 +508,15 @@ def test_the_section_leaves_out_what_the_project_does_not_have(client):
 
 def test_quick_start_links_the_dashboards_that_are_installed(client):
     both = _text(_get_project(client, queue="redis", horizon="true", telescope="true", app_port="9090"), "README.md")
-    neither = _text(_get_project(client, app_port="9090"), "README.md")
+    neither = _text(_get_project(client, app_port="9090", mailpit="false"), "README.md")
 
     # Hard line breaks (two trailing spaces) keep each URL on its own line.
     assert (
         "App: `http://localhost:9090`  \n"
         "Vite dev server: `http://localhost:5173`  \n"
         "Horizon dashboard: `http://localhost:9090/horizon`  \n"
-        "Telescope: `http://localhost:9090/telescope`\n"
+        "Telescope: `http://localhost:9090/telescope`  \n"
+        "Mailpit, with every email the app sends: `http://localhost:8025`\n"
     ) in both
     assert "Vite dev server: `http://localhost:5173`\n" in neither
     assert "/horizon" not in neither and "/telescope" not in neither

@@ -26,11 +26,22 @@ x-app-environment: &app-environment
   REDIS_HOST: redis
   REDIS_PORT: 6379
 {% endif %}
+{% if mailpit %}
+  # Every email goes to the mailpit service, whatever .env says.
+  MAIL_MAILER: smtp
+  MAIL_SCHEME: smtp
+  MAIL_HOST: mailpit
+  MAIL_PORT: 1025
+  MAIL_USERNAME: "null"
+  MAIL_PASSWORD: "null"
+{% endif %}
   VITE_DEV_SERVER_HOST: 0.0.0.0
 
 services:
   app:
-    build: .
+    build:
+      context: .
+      target: dev
 {% if background %}
     # Explicit image name so `{{ background | join('` and `') }}` can reuse this image instead of building it again.
 {% endif %}
@@ -43,7 +54,7 @@ services:
       - "{{ app_port }}:8000"
     volumes:
       - .:/var/www/html
-{% if db != 'sqlite' or queue == 'redis' %}
+{% if db != 'sqlite' or queue == 'redis' or mailpit %}
     depends_on:
 {% if db != 'sqlite' %}
       db:
@@ -52,6 +63,10 @@ services:
 {% if queue == 'redis' %}
       redis:
         condition: service_healthy
+{% endif %}
+{% if mailpit %}
+      mailpit:
+        condition: service_started
 {% endif %}
 {% endif %}
     environment: *app-environment
@@ -99,6 +114,10 @@ services:
 {% if queue == 'redis' %}
       redis:
         condition: service_healthy
+{% endif %}
+{% if mailpit %}
+      mailpit:
+        condition: service_started
 {% endif %}
     environment: *app-environment
 {% endif %}
@@ -152,6 +171,19 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+{% if mailpit %}
+  # Keeps every email the app sends and shows it at http://localhost:8025. Nothing leaves
+  # this machine, and the emails are gone once the container is.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    container_name: {{ app_slug }}_mailpit
+    restart: unless-stopped
+    ports:
+      # Only this machine can connect: the emails contain password-reset links. Set
+      # MAILPIT_PORT if 8025 is taken.
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+{% endif %}
 
 {% if db == 'mysql' %}
   db:
