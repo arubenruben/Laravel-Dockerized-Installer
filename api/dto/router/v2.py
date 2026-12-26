@@ -202,6 +202,13 @@ async def new_inertia(
             "Requires `scheduler=true`."
         ),
     ),
+    strict_models: bool = Query(
+        default=False,
+        description=(
+            "Make reading a relation that was not loaded beforehand throw outside production "
+            "(`Model::preventLazyLoading`), so tests and local development find N+1 queries."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -305,6 +312,7 @@ async def new_inertia(
         "teams": teams,
         "testing_framework": testing_framework,
         "install_boost": install_boost,
+        "strict_models": strict_models,
         "telescope": telescope,
         "auth_features": auth_features,
     }

@@ -60,6 +60,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 {% if proxy_network %}| Proxy network | `{{ proxy_network }}` (external; staging/production `app` joins it and publishes no host port) |
 {% endif %}{% if install_boost %}| Laravel Boost | yes |
 {% endif %}{% if telescope %}| Laravel Telescope | yes (dev only) |
+{% endif %}{% if strict_models %}| Strict models | yes: outside `APP_ENV=production`, staging included, reading a relation that was not loaded beforehand throws `LazyLoadingViolationException`. Load it with the records, as in `Post::with('author')`; see `AppServiceProvider` |
 {% endif %}
 
 ## Useful commands

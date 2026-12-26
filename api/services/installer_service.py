@@ -582,6 +582,32 @@ def _configure_security_headers(project_dir: Path) -> None:
         target.write_text(content)
 
 
+_CONFIGURE_DEFAULTS_RE = re.compile(r"(protected function configureDefaults\(\): void\s*\{\n)")
+
+_STRICT_MODELS_SNIPPET = """        // Loading a relation inside a loop runs one query per record (N+1). Outside
+        // production, reading one that was not loaded with the records throws, so the
+        // tests and local development find it. Production only gets slower.
+        Model::preventLazyLoading(! app()->isProduction());
+
+"""
+
+
+def _prevent_lazy_loading(project_dir: Path) -> None:
+    """Make N+1 queries fail outside production, in ``AppServiceProvider``."""
+    provider = project_dir / "app" / "Providers" / "AppServiceProvider.php"
+    if not provider.is_file():
+        return
+    original = provider.read_text()
+    if "preventLazyLoading" in original:
+        return
+    for method in (_CONFIGURE_DEFAULTS_RE, _BOOT_METHOD_RE):
+        patched, count = method.subn(lambda match: match.group(1) + _STRICT_MODELS_SNIPPET, original, count=1)
+        if count:
+            provider.write_text(_add_use_statement(patched, "Illuminate\\Database\\Eloquent\\Model"))
+            return
+    raise RuntimeError("Could not find configureDefaults() or boot() in AppServiceProvider.php to add preventLazyLoading().")
+
+
 _STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
 
 
@@ -1370,6 +1396,8 @@ def _build_inertia_project_zip_sync(
                 telescope=context["telescope"],
                 horizon=context["horizon"],
             )
+        if context.get("strict_models"):
+            _prevent_lazy_loading(project_dir)
         npm_install = ["npm", "install"]
         if font_packages:
             npm_install += ["--save-dev", *font_packages]
