@@ -137,7 +137,8 @@ Jobs are stored in the `jobs` table, created by the starter kit's migration. To 
 
 ## Scheduled tasks
 
-The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due. The project comes with housekeeping for tables that otherwise grow forever:
+The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due.
+{%- if housekeeping %} The project comes with housekeeping for tables that otherwise grow forever:
 
 | Task | When | Purpose |
 |---|---|---|
@@ -150,6 +151,10 @@ The `scheduler` service of every stack runs `php artisan schedule:work`, which r
 {% endif -%}
 {% if horizon -%}
 | `horizon:snapshot` | every five minutes | Fills the metrics graphs of the Horizon dashboard |
+{% endif -%}
+{% elif queue != 'sync' %} No housekeeping is scheduled, so failed jobs stay in the database until you delete them (`php artisan queue:prune-failed`)
+{%- if horizon %} and the metrics graphs of the Horizon dashboard stay empty (they need `horizon:snapshot` every five minutes){% endif %}. Add the tasks you want to `routes/console.php`.
+{% else %}
 {% endif %}
 ```bash
 # the tasks and when each runs next
@@ -228,7 +233,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
 {% endif %}{% if queue != 'sync' %}| `WORKER_STOP_GRACE_PERIOD` | no | `90s` | How long a deploy waits for the running job to finish; see [Queue](#queue) |
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
-{% endif %}{% if scheduler and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
+{% endif %}{% if housekeeping and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
 
 Everything else the app needs has a default, so the minimum for this project is an env file like this one (replace every `change-me`; keep the file on the deploy host or in your secret store, not in the repository):

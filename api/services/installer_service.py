@@ -1052,7 +1052,7 @@ def _build_inertia_project_zip_sync(
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
-        if context.get("scheduler"):
+        if context.get("housekeeping"):
             _schedule_housekeeping(
                 project_dir,
                 queue=context["queue"],

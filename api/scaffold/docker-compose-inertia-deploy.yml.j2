@@ -94,7 +94,7 @@ x-app-environment: &app-environment
   DB_CONNECTION: sqlite
   DB_DATABASE: /var/www/html/database/data/database.sqlite
 {% endif %}
-{% if scheduler and queue != 'sync' %}
+{% if housekeeping and queue != 'sync' %}
   # How long the scheduler keeps failed jobs and finished batches (config/retention.php).
   FAILED_JOBS_RETENTION_DAYS: ${FAILED_JOBS_RETENTION_DAYS:-30}
 {% endif %}
