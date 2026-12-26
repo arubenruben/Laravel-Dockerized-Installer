@@ -41,7 +41,7 @@ Downloads an official Laravel release from GitHub and injects Docker scaffold fi
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `version` | `string` | ✅ | — | Laravel release tag (e.g. `v11.0.0`) |
-| `php_version` | `string` | | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
+| `php_version` | `string` | | `8.4.29` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | | `8080` | Host port mapped to the app container |
 | `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | | `sqlite` | Database engine |
 | `app_name` | `string` | | `Laravel` | `APP_NAME` value in `.env` |
@@ -87,7 +87,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
+| `php_version` | `string` | `8.4.29` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` (1024–65535) | `8080` | Host port of the app in the **dev** stack. Staging and production publish `APP_PORT` (default `8000` for production, `8001` for staging) unless `proxy_network` is set |
 | `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | `sqlite` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
@@ -212,18 +212,18 @@ Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for
 
 ## Security
 
-On 21 October 2026 PHP published two unauthenticated remote code executions, CVE-2026-109618 ([GHSA-w8hw-w9fx-j79w](https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w)) and CVE-2026-109619 ([GHSA-6wmf-4rv5-p3rp](https://github.com/php/php-src/security/advisories/GHSA-6wmf-4rv5-p3rp)). Updating PHP is the only complete fix, so `php_version` only accepts:
+`php_version` only accepts PHP releases that have the latest security fixes:
 
-| Branch | First fixed release |
+| Branch | Oldest accepted release |
 |---|---|
-| 8.4 | `8.4.27` |
-| 8.5 | `8.5.12` |
+| 8.4 | `8.4.29` |
+| 8.5 | `8.5.14` |
 
-Older patch releases, and branches below 8.4, are rejected with a `422` on every endpoint. PHP 8.3 has a fixed release too, but the starter kits' dependencies need PHP 8.4 or later. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
+Everything else is rejected with a `422`. PHP 8.3 still gets fixes too, but the starter kits' dependencies need PHP 8.4 or later. A branch such as `8.4` is accepted, but its image tag is only as recent as the last time the host pulled it.
 
-**Projects generated before this change** should set a fixed release in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service (`php:8.4.27-fpm-alpine`, `php:8.4.27-cli-alpine`), then rebuild with `docker compose build --pull` and redeploy: an image built before the fix stays vulnerable until it is replaced.
+**A generated project keeps the PHP release it was generated with.** To update one, set the release from the table in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service (`php:8.4.29-fpm-alpine`, `php:8.4.29-cli-alpine`), rebuild with `docker compose build --pull` and redeploy.
 
-The API image is never rebuilt on a schedule. To bring in Debian's PHP security updates, run the workflow that publishes the image by hand, from the repository's *Actions* tab: it builds without cache, and fails if Debian's PHP is older than the fixed release.
+The API image is never rebuilt on a schedule. To bring in Debian's PHP security updates, run the workflow that publishes the image by hand, from the repository's *Actions* tab: it builds without cache, and fails if Debian's PHP is older than the release in the table.
 
 ---
 
@@ -243,6 +243,12 @@ sh tests/smoke.sh http://localhost:8000 'starter_kit=vue&db=sqlite&queue=sync'  
 ```
 
 The script needs Docker and takes a minute or two. Nothing runs it or the tests for you: run the tests before you merge a change, and the script after changing the templates or the generator, or to see whether a new release of a starter kit broke something.
+
+### Before a release
+
+1. Compare the table under [Security](#security) with the [PHP changelog](https://www.php.net/ChangeLog-8.php). If a newer release fixes a vulnerability, change `MINIMUM_PHP_RELEASES` in `api/services/php_versions.py`, then the check in the `Dockerfile` and the table: the tests fail while they differ. Nothing updates PHP by itself.
+2. Run `uv run pytest`.
+3. Run `tests/smoke.sh` for a project with the defaults.
 
 ---
 

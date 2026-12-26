@@ -470,7 +470,7 @@ PHP and the operating system are part of the image, so a security update reaches
    docker compose -f docker-compose.prod.yml exec app php -v
    ```
 
-PHP must be at least 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
+When this project was generated, the oldest releases with the latest security fixes were {{ minimum_php_releases | join(' and ') }}. PHP publishes security fixes several times a year, and its [changelog](https://www.php.net/ChangeLog-8.php) lists them: compare it with your version now and then.
 
 ## Storage and persistent data
 

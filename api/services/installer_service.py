@@ -20,6 +20,7 @@ import psutil
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from services.generation_limits import GENERATION_TIMEOUT
+from services.php_versions import MINIMUM_PHP_RELEASES
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,7 @@ def dotenv_quote(value: str) -> str:
 _jinja_env.filters.update(
     compose_default=compose_default, dotenv_quote=dotenv_quote, yaml_quote=yaml_quote
 )
+_jinja_env.globals["minimum_php_releases"] = list(MINIMUM_PHP_RELEASES.values())
 
 
 def _starter_kit_ref(starter_kit: str, auth_provider: str, teams: bool) -> str:
