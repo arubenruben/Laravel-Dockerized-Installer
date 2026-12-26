@@ -85,6 +85,9 @@ docker compose exec app bash
 
 # Run migrations
 docker compose exec app php artisan migrate
+
+# Run the tests, which use their own in-memory database (see phpunit.xml)
+docker compose exec app php artisan test
 {% if queue != 'sync' %}
 
 # Tail the queue worker

@@ -585,6 +585,35 @@ def _configure_security_headers(project_dir: Path) -> None:
 _STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
 
 
+_PHPUNIT_ENV_RE = re.compile(r"<env (?=name=)")
+
+
+def _isolate_tests(project_dir: Path) -> None:
+    """
+    Make the settings in ``phpunit.xml`` win over the variables of the dev container.
+
+    PHPUnit's ``<env>``, even with ``force``, sets ``$_ENV``, but Laravel reads ``$_SERVER``
+    first, and there Compose's variables are. So the tests ran on the development database, and
+    ``RefreshDatabase`` emptied it. ``<server>`` sets ``$_SERVER``.
+    """
+    config = project_dir / "phpunit.xml"
+    if not config.is_file():
+        return
+    original = config.read_text()
+    patched = _PHPUNIT_ENV_RE.sub("<server ", original)
+    if patched == original:
+        logger.warning("phpunit.xml has no <env> entries: check that the tests don't use the development database.")
+        return
+    config.write_text(
+        patched.replace(
+            "<php>",
+            "<php>\n        <!-- <server>, not <env>: only this wins over the variables docker-compose.yml sets,"
+            "\n             and without it the tests empty the development database. -->",
+            1,
+        )
+    )
+
+
 def _configure_stderr_log_stream(project_dir: Path) -> None:
     """
     Let ``LOG_STDERR_STREAM`` choose where the ``stderr`` log channel writes to.
@@ -1376,6 +1405,7 @@ def _build_inertia_project_zip_sync(
         _remove_preload_link_headers(project_dir)
         _configure_security_headers(project_dir)
         _configure_stderr_log_stream(project_dir)
+        _isolate_tests(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
