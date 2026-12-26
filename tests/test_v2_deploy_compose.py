@@ -100,7 +100,7 @@ def test_stage_and_prod_render_the_deploy_template_with_extra_context():
         "docker-compose.prod.yml",
         {"deploy_env": "production", "env_suffix": "prod"},
     )
-    deploy_entries = [e for e in installer_service.INERTIA_SERVER_TEMPLATES_V2 if "deploy" in e[0]]
+    deploy_entries = [e for e in installer_service.INERTIA_SERVER_TEMPLATES_V2 if "inertia-deploy" in e[0]]
     assert len(deploy_entries) == 2
 
 

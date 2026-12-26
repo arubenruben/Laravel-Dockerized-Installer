@@ -155,12 +155,37 @@ def test_the_pipeline_is_valid_yaml_with_nothing_left_unrendered(client, provide
 
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_the_other_files_do_not_change_with_the_provider(client, provider):
-    shared = {"Dockerfile", "docker-compose.yml", "docker-compose.stage.yml", "docker-compose.prod.yml", ".dockerignore"}
+    shared = {"Dockerfile", "docker-compose.yml", ".dockerignore"}
     base = _get_project(client)
     with_ci = _get_project(client, ci_provider=provider)
 
     for name in shared:
         assert _text(with_ci, name) == _text(base, name), name
+
+
+@pytest.mark.parametrize("provider, example", [("github", "sha-1a2b3c4"), ("gitlab", "1a2b3c4d")])
+@pytest.mark.parametrize("stack", ["docker-compose.stage.yml", "docker-compose.prod.yml"])
+def test_the_stacks_only_run_an_image_that_was_named(client, stack, provider, example):
+    # The image comes from a registry, where a default such as `latest` changes under you.
+    archive = _get_project(client, ci_provider=provider)
+
+    app_service = yaml.safe_load(_text(archive, stack))["services"]["app"]
+    # With `build`, Compose builds a tag it cannot find: the host's code, named after another commit.
+    assert "build" not in app_service
+    image = app_service["image"]
+    assert image == "${APP_IMAGE:-demo}:${IMAGE_TAG:?IMAGE_TAG must be set to a tag that CI pushed, e.g. %s}" % example
+    readme = _text(archive, "README.md")
+    assert "| `IMAGE_TAG` | yes |" in readme
+
+
+@pytest.mark.parametrize("provider", [*PROVIDERS, "none"])
+def test_only_a_project_without_a_pipeline_is_told_to_build_on_the_host(client, provider):
+    archive = _get_project(client, ci_provider=provider, queue="redis")
+    texts = [_text(archive, name) for name in ("README.md", "docker-compose.stage.yml", "docker-compose.prod.yml")]
+
+    commands = re.findall(r"docker compose .*(?:stage|prod)\.yml (?:up -d --build|build).*", "\n".join(texts))
+    assert bool(commands) == (provider == "none"), commands
+    assert ("docker build -t demo:local ." in texts[0]) == (provider != "none")
 
 
 # ── GitHub Actions ───────────────────────────────────────────────────────────

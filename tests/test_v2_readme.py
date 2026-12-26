@@ -361,12 +361,6 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     ) | ({"REDIS_PASSWORD"} if queue == "redis" else set())
 
 
-def _env_example(readme: str) -> str:
-    """The minimal env file the README shows under the variable table."""
-    section = _section(readme, "### Environment variables")
-    return re.search(r"```bash\n(.*?)```", section, re.DOTALL).group(1)
-
-
 def _compose_config(tmp_path, readme_stack: str, env_file_text: str | None, *args: str, env=None, dot_env=None):
     """``docker compose config`` on ``readme_stack`` with a clean shell, in a directory of its own."""
     if shutil.which("docker") is None or subprocess.run(["docker", "compose", "version"], capture_output=True).returncode:
@@ -387,26 +381,6 @@ def _compose_config(tmp_path, readme_stack: str, env_file_text: str | None, *arg
         text=True,
         env={"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/"), **(env or {})},
     )
-
-
-@pytest.mark.parametrize("stack", STACKS)
-@pytest.mark.parametrize(("db", "queue"), [("mysql", "redis"), ("postgres", "database"), ("sqlite", "sync")])
-def test_the_readmes_env_file_is_exactly_what_the_stacks_require(client, tmp_path, stack, db, queue):
-    archive = _get_project(client, **_combo(db, queue, False, None))
-    example = _env_example(_text(archive, "README.md"))
-    compose = _text(archive, stack)
-
-    ok = _compose_config(tmp_path, compose, example)
-    assert ok.returncode == 0, ok.stderr
-
-    # Drop any one line and Compose refuses to start: nothing in the example is superfluous.
-    lines = example.splitlines()
-    assert lines
-    for index, line in enumerate(lines):
-        without = "\n".join(lines[:index] + lines[index + 1 :])
-        result = _compose_config(tmp_path, compose, without)
-        assert result.returncode != 0, f"{line.split('=')[0]} is not required, but the README lists it"
-        assert "required variable" in result.stderr
 
 
 @pytest.mark.parametrize("stack", STACKS)

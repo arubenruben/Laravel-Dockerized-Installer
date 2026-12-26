@@ -39,6 +39,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
+| `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
 {% if ci_provider == 'github' %}| `.github/workflows/docker-publish.yml` | GitHub Actions workflow: builds the `Dockerfile` and pushes the image to `ghcr.io/<owner>/<repo>` (tags: [CI pipeline](#ci-pipeline)) |
 {% elif ci_provider == 'gitlab' %}| `.gitlab-ci.yml` | GitLab CI pipeline: builds the `Dockerfile` with Docker-in-Docker and pushes the image to the project's Container Registry (tags: [CI pipeline](#ci-pipeline)) |
@@ -214,10 +215,13 @@ The image contains no `.env` (`.dockerignore` excludes it) and these stacks moun
 A file with any other name (`.env.docker`, `.env.prod`, …) is **silently ignored** unless you pass it with `--env-file`: its variables then resolve to their defaults or, for the required ones, to an error. Without `--env-file`, the `.env` generated for development in the project directory is read as well, and its dev values (`APP_URL=http://localhost:{{ app_port }}`{% if db != 'sqlite' %}, `DB_PASSWORD=secret`{% endif %}, the development `APP_KEY`) satisfy the required-variable checks for those variables, so forgetting one of them does not stop the deploy: it runs with the dev value. Staging and production are separate environments, so give each its own secrets in its own file and pass it explicitly:
 
 ```bash
+# start from the list of variables, then fill in the required ones (git ignores .env.prod and .env.stage)
+cp .env.prod.example .env.prod
+
 # print the resolved Compose file, to check which values Compose picked up
 docker compose --env-file .env.prod -f docker-compose.prod.yml config
 
-docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d{% if ci_provider == 'none' %} --build{% endif %}
 ```
 
 Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `down` included, so pass the same `--env-file` to all of them (or export the variables); without it they stop at the first required variable that is missing. `config` also prints your secrets, so do not paste its output anywhere. In an env file a `$` in a value starts a placeholder: single-quote the value (`MAIL_PASSWORD='pa$ss'`) or write `$$`.
@@ -240,42 +244,38 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
 | `MAIL_MAILER`, `MAIL_SCHEME`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | no | `MAIL_MAILER=log`, `MAIL_HOST=127.0.0.1`, `MAIL_PORT=2525`, `MAIL_FROM_ADDRESS=hello@example.com` | Outgoing mail. It goes to the log until you set `MAIL_MAILER` and the matching `MAIL_*` credentials |
-| `APP_IMAGE`, `IMAGE_TAG` | no | `{{ app_slug }}`, `latest` | Repository and tag of the image the stack runs; see [Deploying](#deploying) |
-{% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
+{% if ci_provider == 'none' %}| `APP_IMAGE`, `IMAGE_TAG` | no | `{{ app_slug }}`, `latest` | Repository and tag of the image the stack runs; see [Deploying](#deploying) |
+{% else %}| `IMAGE_TAG` | yes | — | Tag of the image the stack runs, such as `{{ 'sha-1a2b3c4' if ci_provider == 'github' else '1a2b3c4d' }}`; see [Deploying](#deploying) |
+| `APP_IMAGE` | no | `{{ app_slug }}` | Repository of the image: the one that CI pushes to |
+{% endif %}{% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
 {% endif %}{% if queue != 'sync' %}| `WORKER_STOP_GRACE_PERIOD` | no | `90s` | How long a deploy waits for the running job to finish; see [Queue](#queue) |
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
 {% endif %}{% if housekeeping and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
 
-Everything else the app needs has a default, so the minimum for this project is an env file like this one (replace every `change-me`; keep the file on the deploy host or in your secret store, not in the repository):
-
-```bash
-APP_KEY=base64:change-me
-APP_URL=https://app.example.com
-{% if db != 'sqlite' %}DB_PASSWORD=change-me
-{% endif %}{% if db == 'mysql' %}DB_ROOT_PASSWORD=change-me
-{% endif %}{% if queue == 'redis' %}REDIS_PASSWORD=change-me
-{% endif %}```
+Everything that is not required has a default. `.env.prod.example` and `.env.stage.example` list all these variables, with the secrets apart from the settings: use them as the checklist for the stack's environment variables in Portainer, or as the start of an env file. Keep the filled-in file on the deploy host or in your secret store, not in the repository.
 
 ### Deploying
 
-Two ways to deploy (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
+{% if ci_provider == 'none' %}Two ways to deploy{% else %}Deploy an image that CI pushed{% endif %} (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
 
 ```bash
-# build the image on the host
+{% if ci_provider == 'none' %}# build the image on the host
 docker compose -f docker-compose.prod.yml up -d --build
 
 # or use an image pushed by CI
-export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
+{% endif %}export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --no-build
 ```
 
-The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.
-{%- if background %} `app` is the only service that builds or pulls the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`), so only one build ever runs.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
+{% if ci_provider == 'none' %}The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.{% else %}`IMAGE_TAG` has no default, so `docker compose` stops when it is missing: what runs is always a choice, and the same tag gives the same code on every host. Use the tag of one commit (`{{ 'sha-<short sha>' if ci_provider == 'github' else '<short sha>' }}`), not one that moves to a newer image, such as `latest`, `stable` or a branch name. Keep `APP_IMAGE` and `IMAGE_TAG` set (exported, or in the env file) for every command.{% endif %}
+{%- if background %} `app` is the only service that {{ 'builds or pulls' if ci_provider == 'none' else 'pulls' }} the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`){{ ', so only one build ever runs' if ci_provider == 'none' }}.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
 {%- if ci_provider != 'none' %} The generated pipeline pushes such images; its tags are listed under [CI pipeline](#ci-pipeline).{% else %} Regenerate the project with `ci_provider=github` or `ci_provider=gitlab` to get a pipeline that builds and pushes the image.{% endif %}
 
-{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
+{% if ci_provider != 'none' %}These stacks never build the image. Compose would do so whenever it cannot find the tag, and run the code on the host under the name of another commit; here a mistyped tag or a missing `APP_IMAGE` stops the deploy with an error. To try an image that CI did not build, build it yourself with `docker build -t {{ app_slug }}:local .` and deploy it with `IMAGE_TAG=local` and without `APP_IMAGE` or `pull`.
+
+{% endif %}{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
 
 ### Commands after a deploy
 
@@ -402,13 +402,14 @@ Switching them on or off needs no new image: set the variable in `.env` and run 
 PHP and the operating system are part of the image, so a security update reaches staging or production only when the image is rebuilt **and** redeployed: an image built before a fix stays vulnerable until it is replaced.
 
 1. This project uses PHP {{ php_version }}, {% if php_version.count('.') == 2 %}a pinned release. To move to a newer one, change the version in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service in `docker-compose.yml`{% else %}a branch whose tag follows its latest release. Pin a patch release instead (`FROM` in the `Dockerfile`, `image` of the `vite` service in `docker-compose.yml`) to control when it changes{% endif %}.
-2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
+{% if ci_provider == 'none' %}2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
 
    ```bash
    docker compose -f docker-compose.prod.yml build --pull
    docker compose -f docker-compose.prod.yml up -d
    ```
-
+{% else %}2. Push a commit, and deploy the new tag once CI has built it (see [Deploying](#deploying)). CI starts from the current base image. Do not rebuild on the deploy host: the same tag would then stand for two different images.
+{% endif %}
 3. Check the version the containers run:
 
    ```bash
@@ -435,6 +436,18 @@ Staging and production keep their state in named volumes, so `docker compose -f 
 | `redis_data` | `/data` | Redis persistence (queued jobs) |
 {% endif %}
 On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories, gives `www-data` (the user {% if background %}php-fpm and `{{ background | join('` and `') }}` run{% else %}php-fpm runs{% endif %} as) ownership of whatever is not already its own, and creates the `public/storage` link, so files on the `public` disk are served at `/storage/<name>`. Run commands that write to `storage/` as that user (`docker compose exec -u www-data app php artisan …`); anything left root-owned is fixed on the next boot.
+{%- if db != 'sqlite' %}
+
+### Moving to another database version
+
+{% if db == 'mysql' -%}
+The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump`). MySQL only upgrades from one long-term support release to the next, without skipping any.
+{%- else -%}
+The stacks use PostgreSQL 16, which reads only data written by PostgreSQL 16. For another major version, make a dump (`pg_dumpall`), start the new image on an empty volume and restore it, or use `pg_upgrade`.
+
+Do not swap `postgres:16-alpine` for the Debian image (`postgres:16`) on an existing volume, or the other way round. They sort text differently, so indexes on text columns can silently return wrong results.
+{%- endif %}
+{%- endif %}
 
 ## Logs
 
@@ -519,7 +532,7 @@ The services of each stack, as the Compose files define them:
 {% if queue != 'sync' %}| worker | same image as app | yes | yes |
 {% endif %}{% if scheduler %}| scheduler | same image as app | yes | yes |
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
-{% if db == 'mysql' %}| db | mysql:8.0 | host port 3306, from this machine only | yes, no host port |
+{% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |
 {% endif %}

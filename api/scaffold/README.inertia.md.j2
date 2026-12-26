@@ -93,7 +93,7 @@ docker compose exec app php -v
 |---|---|---|
 | app | php:{{ php_version }}-cli-alpine | {{ app_port }} |
 | vite | node:20-alpine | 5173 |
-{% if db == 'mysql' %}| db | mysql:8.0 | 3306 |
+{% if db == 'mysql' %}| db | mysql:8.4 | 3306 |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | 5432 |
 {% endif %}| redis | redis:7-alpine | 6379 |
 
