@@ -195,7 +195,7 @@ Source patches applied to the generated Laravel project (the generator is shared
 - **Reverse proxy:** `trustProxies` for the `X-Forwarded-*` headers in `bootstrap/app.php`, and `URL::forceScheme('https')` when `APP_URL` is `https://`, so URLs are not generated as `http://` behind a TLS-terminating proxy and the real client IP is seen. The headers are only believed from the addresses in `config/trustedproxy.php` (the private ranges, or `TRUSTED_PROXIES`).
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
-- **Remote fonts:** `@import` of Google/Bunny fonts is stripped from the CSS, since the build would otherwise hang waiting for a CDN.
+- **Fonts:** the kit's font comes from an npm package (`@fontsource/…`) instead of `fonts.bunny.net`, which `vite build` would otherwise have to reach: an outage or a firewall would fail the image build.
 - **Vite dev server:** `server.host` and `hmr.host` are pinned, so `public/hot` points at an address the browser can reach.
 
 In the v2 Docker files:
