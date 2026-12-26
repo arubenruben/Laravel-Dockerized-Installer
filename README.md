@@ -233,7 +233,7 @@ Generating a project (`/v1/new-inertia`, `/v2/new-inertia`) runs Composer and np
 | Variable | Default | Effect |
 |---|---|---|
 | `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time, by all clients together. While that many are running, another request gets a `503` |
-| `GENERATION_RATE_LIMIT` | `0`; `5` in the Docker image | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
+| `GENERATION_RATE_LIMIT` | `0`; `5` on the Hugging Face Space, set in the root `Dockerfile` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
@@ -267,14 +267,14 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The tests replace Composer and npm with stubs, so they need neither. To check that a real project still builds, start the API (without the hourly limit) and generate one:
+The tests replace Composer and npm with stubs, so they need neither. To check that a real project still builds, start the API and generate one:
 
 ```bash
-cd api && GENERATION_RATE_LIMIT=0 uvicorn main:app --port 8000
+cd api && uvicorn main:app --port 8000
 sh tests/smoke.sh http://localhost:8000 'starter_kit=vue&db=sqlite&queue=sync'   # in another terminal
 ```
 
-GitHub Actions runs the tests on every pull request and before it publishes an image or updates the Hugging Face Space. The smoke test runs on pull requests that change the templates or the generator. Run it by hand from the *Actions* tab to see whether a change in the starter kits broke something.
+The script needs Docker and takes a minute or two. Nothing runs it or the tests for you: run the tests before you merge a change, and the script after changing the templates or the generator, or to see whether a new release of a starter kit broke something.
 
 ---
 

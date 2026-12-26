@@ -5,8 +5,8 @@ A generation runs Composer and npm for a minute or more, so a handful of request
 can take a whole server. Three limits, all set through the environment:
 
 - ``MAX_CONCURRENT_BUILDS`` (2): generations that run at once; more get a ``503``.
-- ``GENERATION_RATE_LIMIT`` (0, i.e. no limit; 5 in the Docker image): generations per
-  client and hour; more get a ``429``.
+- ``GENERATION_RATE_LIMIT`` (0, i.e. no limit; 5 on the Hugging Face Space): generations
+  per client and hour; more get a ``429``.
 - ``GENERATION_TIMEOUT`` (900): seconds a generation may take in total.
 
 The counts are kept in memory, so they hold per server process.
