@@ -25,7 +25,7 @@ from main import app
 from services import installer_service
 from services.installer_service import slugify_app_name
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 # (queue, horizon): Horizon needs Redis, so it is only combined with it.
 QUEUES = [("database", False), ("redis", False), ("redis", True), ("sync", False)]
 PROXIES = [None, "proxy-net"]

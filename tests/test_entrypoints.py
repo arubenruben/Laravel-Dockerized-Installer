@@ -17,8 +17,8 @@ from services import installer_service
 
 ENTRYPOINTS = [("v1", "entrypoint.sh"), ("v2", "docker/dev.entrypoint.sh")]
 ALL_ENTRYPOINTS = [*ENTRYPOINTS, ("v2", "docker/prod.entrypoint.sh")]
-DBS = ["mysql", "postgres", "sqlite"]
-SERVER_DBS = ["mysql", "postgres"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
+SERVER_DBS = ["postgres", "mariadb", "mysql"]
 
 
 @pytest.fixture

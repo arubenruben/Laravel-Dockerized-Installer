@@ -27,7 +27,7 @@ from main import app
 from services import installer_service
 from services.installer_service import compose_default, yaml_quote
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
 # Every variable the stacks refuse to start without, for the options used below.

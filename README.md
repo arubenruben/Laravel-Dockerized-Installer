@@ -45,7 +45,7 @@ Downloads an official Laravel release from GitHub and injects Docker scaffold fi
 | `version` | `string` | ✅ | — | Laravel release tag (e.g. `v11.0.0`) |
 | `php_version` | `string` | | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | | `8080` | Host port mapped to the app container |
-| `db` | `mysql` \| `postgres` \| `sqlite` | ✅ | — | Database engine |
+| `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | | `sqlite` | Database engine |
 | `app_name` | `string` | | `Laravel` | `APP_NAME` value in `.env` |
 
 **Archive contents:**
@@ -55,7 +55,7 @@ laravel-<version>-docker.zip
 └── laravel-<version>/
     ├── … (full Laravel source)
     ├── Dockerfile
-    ├── docker-compose.yml   ← app + db
+    ├── docker-compose.yml   ← app (+ db)
     ├── .env                 ← pre-filled, APP_KEY already set
     ├── .env.docker          ← backup copy
     └── README.md            ← Docker quick-start instructions
@@ -91,7 +91,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 |---|---|---|---|
 | `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | `8080` | Host port mapped to the Laravel app container |
-| `db` | `mysql` \| `postgres` \| `sqlite` | `mysql` | Database engine |
+| `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | `sqlite` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
 
 **Archive contents:**
@@ -101,7 +101,7 @@ laravel-<app_name>-inertia-<kit>-docker.zip
 └── <app_name>/
     ├── app/, config/, routes/, …  ← full Laravel project source
     ├── Dockerfile                 ← PHP CLI image for the Laravel backend
-    ├── docker-compose.yml         ← app + vite (Node.js, port 5173) + db
+    ├── docker-compose.yml         ← app + vite (Node.js, port 5173) (+ db)
     ├── entrypoint.sh              ← container startup script
     ├── .env                       ← the kit's .env + Docker settings, generated APP_KEY
     ├── .env.docker                ← backup copy (git-ignored, it holds the APP_KEY)
@@ -163,7 +163,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
     ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
-    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker + db (+ redis)
+    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
     ├── docker/
@@ -271,7 +271,7 @@ api/
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in
-    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + db (+ redis)
+    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)

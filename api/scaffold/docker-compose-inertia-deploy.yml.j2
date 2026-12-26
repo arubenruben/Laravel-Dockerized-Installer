@@ -112,8 +112,8 @@ x-app-environment: &app-environment
   # `{{ locale }}` is the locale the project was generated with; set either variable at deploy time to change it.
   APP_LOCALE: ${APP_LOCALE:-{{ locale }}}
   APP_FALLBACK_LOCALE: ${APP_FALLBACK_LOCALE:-{{ locale }}}
-{% if db == 'mysql' %}
-  DB_CONNECTION: mysql
+{% if db in ('mysql', 'mariadb') %}
+  DB_CONNECTION: {{ db }}
 {%- if proxy_network %}
   # Not `db`: `app` could reach the `db` of another stack on the `{{ proxy_network }}` network.
 {%- endif %}
@@ -384,6 +384,41 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "laravel", "-d", "laravel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "${DB_CPU_LIMIT:-1.0}"
+          memory: ${DB_MEM_LIMIT:-512M}
+        reservations:
+          cpus: "${DB_CPU_RESERVATION:-0.25}"
+          memory: ${DB_MEM_RESERVATION:-256M}
+{% elif db == 'mariadb' %}
+  db:
+    <<: *service-defaults
+    image: mariadb:12.3
+{%- if proxy_network %}
+    networks:
+      default:
+        aliases:
+          - {{ own }}db
+{%- endif %}
+    environment:
+      MARIADB_DATABASE: laravel
+      MARIADB_USER: laravel
+      MARIADB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
+      # Nothing here uses `root`, so nobody has to choose or keep its password: MariaDB
+      # makes one up when it creates the database, and writes it to this container's log.
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      # Upgrade the data when a newer image starts on it.
+      MARIADB_AUTO_UPGRADE: "1"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 5

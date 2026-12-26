@@ -15,8 +15,8 @@ services:
 {% endif %}
     environment:
       APP_ENV: local
-{% if db == 'mysql' %}
-      DB_CONNECTION: mysql
+{% if db in ('mysql', 'mariadb') %}
+      DB_CONNECTION: {{ db }}
       DB_HOST: db
       DB_PORT: 3306
       DB_DATABASE: laravel
@@ -98,6 +98,28 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "laravel", "-d", "laravel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+{% elif db == 'mariadb' %}
+  db:
+    image: mariadb:12.3
+    container_name: {{ app_slug }}_db
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: laravel
+      MARIADB_USER: laravel
+      MARIADB_PASSWORD: secret
+      MARIADB_ROOT_PASSWORD: rootsecret
+      # Upgrade the data when a newer image starts on it.
+      MARIADB_AUTO_UPGRADE: "1"
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 5

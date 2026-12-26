@@ -137,7 +137,7 @@ def test_no_file_uses_the_unsupported_mysql_8_0(client, path):
 
 
 @pytest.mark.parametrize(
-    "db, mentioned", [("mysql", "mysqldump"), ("postgres", "Debian image"), ("sqlite", None)]
+    "db, mentioned", [("mysql", "mysqldump"), ("mariadb", "mariadb-dump"), ("postgres", "Debian image"), ("sqlite", None)]
 )
 def test_the_readme_warns_about_moving_to_another_database_version(client, db, mentioned):
     readme = _files(client, db=db)["README.md"]
