@@ -104,6 +104,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `worker_queues` | `string` | `default` | Queues the `worker` processes, separated by commas and in priority order (`high,default`). Goes into `queue:work --queue` or, with `horizon=true`, into the supervisor in `config/horizon.php`, where Horizon balances them by workload instead. No effect with `queue=sync` |
 | `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`. Without it nothing scheduled ever runs |
 | `housekeeping` | `boolean` | `false` | Schedules housekeeping in `routes/console.php`: deleting old failed jobs, finished batches and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. Requires `scheduler=true`; otherwise the request is rejected with a `422` |
+| `mailpit` | `boolean` | `true` | Adds [Mailpit](https://mailpit.axllent.org) to the dev stack: it keeps every email the app sends and shows it at `http://localhost:8025`, without an account or an internet connection. With `false`, emails go to `storage/logs/laravel.log`. Staging and production never get it |
 | `telescope` | `boolean` | `false` | Install `laravel/telescope` for local debugging, served at `/telescope` in the dev stack. It is a `require-dev` package, so the staging/production image does not contain it and still boots |
 | `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`, and the slugified `app_name` can have at most 51 characters, so that the host names stay valid. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
@@ -117,7 +118,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
     ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
-    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker (+ db, redis)
+    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker + mailpit (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
     ├── docker/
@@ -256,7 +257,7 @@ api/
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in
-    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker (+ db, redis)
+    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + mailpit (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
     ├── DeployConfigTest.php.j2    v2 test that the Docker files and Laravel's config agree

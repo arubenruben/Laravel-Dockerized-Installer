@@ -27,6 +27,7 @@ CONTEXT = {
     "worker_queues": "default",
     "housekeeping": False,
     "scheduler": True,
+    "mailpit": True,
     "app_name": "demo",
     "starter_kit": "react",
     "auth_provider": "laravel",

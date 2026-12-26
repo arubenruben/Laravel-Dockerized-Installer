@@ -17,7 +17,8 @@ docker compose up --build
 App: `http://localhost:{{ app_port }}`  
 Vite dev server: `http://localhost:5173`{% if horizon %}  
 Horizon dashboard: `http://localhost:{{ app_port }}/horizon`{% endif %}{% if telescope %}  
-Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
+Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}{% if mailpit %}  
+Mailpit, with every email the app sends: `http://localhost:8025`{% endif %}
 
 > **This archive is fully ready to use.** The project was created with `laravel new`
 > on the server — an `APP_KEY` is already set in `.env` and all Docker files are
@@ -29,7 +30,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 |---|---|
 | `app/`, `config/`, `routes/`, … | Full Laravel project source |
 | `Dockerfile` | PHP {{ php_version }}-fpm image; builds assets and installs dependencies at build time, serves via nginx + php-fpm |
-| `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %} |
+| `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %}{% if mailpit %} + Mailpit{% endif %} |
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit, FastCGI header buffers and request log |
@@ -105,6 +106,12 @@ A variable set in `docker-compose.yml` (`environment:`) wins over the same varia
 ### The database from your machine
 
 A database client on this machine connects to `127.0.0.1`, port {{ 5432 if db == 'postgres' else 3306 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 5433 if db == 'postgres' else 3307 }}` in `.env`, then `docker compose up -d`.
+{%- endif %}
+{%- if mailpit %}
+
+### Email in development
+
+Every email the app sends lands in Mailpit, at `http://localhost:8025`, and nowhere else: no account is needed, and after the first start no internet connection either. The emails are gone once its container is removed. To see how the app copes with a mail server that is down, run `docker compose stop mailpit`. If the port is taken, choose another one: `MAILPIT_PORT=8026` in `.env`, then `docker compose up -d`.
 {%- endif %}
 
 ## Queue
@@ -545,7 +552,8 @@ The services of each stack, as the Compose files define them:
 {% if queue != 'sync' %}| worker | same image as app | yes | yes |
 {% endif %}{% if scheduler %}| scheduler | same image as app | yes | yes |
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
-{% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
+{% if mailpit %}| mailpit | axllent/mailpit:v1.35.1 | host port 8025, from this machine only | no |
+{% endif %}{% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
 {% elif db == 'mariadb' %}| db | mariadb:12.3 | host port 3306, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |

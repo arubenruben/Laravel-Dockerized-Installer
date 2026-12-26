@@ -203,6 +203,14 @@ async def new_inertia(
             "Requires `scheduler=true`."
         ),
     ),
+    mailpit: bool = Query(
+        default=True,
+        description=(
+            "Add Mailpit to the dev stack: it keeps every email the app sends and shows it at "
+            "`http://localhost:8025`, without an account or an internet connection. With `false`, "
+            "emails go to `storage/logs/laravel.log`. Staging and production never get it."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -239,7 +247,7 @@ async def new_inertia(
       installs Composer dependencies at build time, serves via nginx + php-fpm
     - ``docker-compose.yml`` – dev stack: app (``php artisan serve``) + **vite** (dev server on a PHP CLI image
       with Node.js) + **worker** (``queue:listen``, or ``php artisan horizon`` when ``horizon=true``; none when
-      ``queue=sync``) + db (+ redis when ``queue=redis``), app on ``app_port``, Vite on 5173
+      ``queue=sync``) + db (+ redis when ``queue=redis``, + **mailpit** unless ``mailpit=false``), app on ``app_port``, Vite on 5173
     - ``docker-compose.stage.yml`` / ``docker-compose.prod.yml`` – nginx + php-fpm stacks built
       from the same Dockerfile, no source bind mount or Vite sidecar, secrets via env vars, plus
       a **worker** (``queue:work``, or ``php artisan horizon`` when ``horizon=true``; run as
@@ -317,6 +325,7 @@ async def new_inertia(
         "teams": teams,
         "testing_framework": testing_framework,
         "install_boost": install_boost,
+        "mailpit": mailpit,
         "telescope": telescope,
         "auth_features": auth_features,
     }
