@@ -372,10 +372,30 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
         config.write_text(_TRUSTED_PROXY_CONFIG)
 
 
-_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response. Prepended, so the ones that other
+_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response, if SECURITY_HEADERS=true. Prepended, so the ones that other
         // middleware sends (maintenance mode, for example) get them too.
         $middleware->prepend(SecurityHeaders::class);
 
+"""
+
+_SECURITY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Security Headers
+    |--------------------------------------------------------------------------
+    |
+    | Whether App\\Http\\Middleware\\SecurityHeaders adds its headers to every
+    | response. Off unless SECURITY_HEADERS=true. Leave it off when something in
+    | front of the app, such as the reverse proxy, already sends them.
+    |
+    */
+
+    'headers' => (bool) env('SECURITY_HEADERS', false),
+
+];
 """
 
 _SECURITY_HEADERS_MIDDLEWARE = r"""<?php
@@ -387,7 +407,7 @@ use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Adds security headers to every response.
+ * Adds security headers to every response when SECURITY_HEADERS=true.
  *
  * A header that the response already has is never replaced, so a single route
  * can choose its own value.
@@ -403,6 +423,10 @@ class SecurityHeaders
     public function handle(Request $request, Closure $next): Response
     {
         $response = $next($request);
+
+        if (! config()->boolean('security.headers')) {
+            return $response;
+        }
 
         $headers = [
             // No other site may show the app in a frame (clickjacking). Older
@@ -461,6 +485,14 @@ use Tests\TestCase;
 
 class SecurityHeadersTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Off by default: SECURITY_HEADERS=true switches them on.
+        config(['security.headers' => true]);
+    }
+
     public function test_every_response_has_the_security_headers()
     {
         foreach (['/up' => 200, '/this-page-does-not-exist' => 404] as $path => $status) {
@@ -480,6 +512,17 @@ class SecurityHeadersTest extends TestCase
 
         config(['app.url' => 'https://app.example.com']);
         $this->get('http://localhost/up')->assertHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+
+    public function test_nothing_is_added_when_they_are_switched_off()
+    {
+        config(['security.headers' => false]);
+
+        $this->get('/up')
+            ->assertHeaderMissing('X-Frame-Options')
+            ->assertHeaderMissing('Content-Security-Policy')
+            ->assertHeaderMissing('X-Content-Type-Options')
+            ->assertHeaderMissing('Referrer-Policy');
     }
 
     public function test_a_response_keeps_the_headers_it_sets_itself()
@@ -517,7 +560,8 @@ def _configure_security_headers(project_dir: Path) -> None:
     Send security headers with every response, through a global middleware.
 
     Done in Laravel rather than in nginx, so that the dev stack sends them as
-    well and one response can choose its own value.
+    well and one response can choose its own value. Every project gets it;
+    ``SECURITY_HEADERS=true`` switches it on at run time (config/security.php).
 
     Also writes a test for them. It has to exist before the Pest conversion.
     """
@@ -531,11 +575,12 @@ def _configure_security_headers(project_dir: Path) -> None:
         lambda match: match.group(1) + _SECURITY_HEADERS_SNIPPET, original, count=1
     )
     if not count:
-        # Asked for (or on by default) and security relevant: don't leave it out silently.
+        # Security relevant: don't leave it out silently.
         raise RuntimeError("Could not find withMiddleware() in bootstrap/app.php to add the security headers.")
     app_php.write_text(_add_use_statement(patched, "App\\Http\\Middleware\\SecurityHeaders"))
 
     for path, content in (
+        ("config/security.php", _SECURITY_CONFIG),
         ("app/Http/Middleware/SecurityHeaders.php", _SECURITY_HEADERS_MIDDLEWARE),
         ("tests/Feature/SecurityHeadersTest.php", _SECURITY_HEADERS_TEST),
     ):
@@ -1211,8 +1256,7 @@ def _build_inertia_project_zip_sync(
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
-        if context.get("security_headers"):
-            _configure_security_headers(project_dir)
+        _configure_security_headers(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
