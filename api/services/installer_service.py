@@ -582,6 +582,46 @@ def _configure_security_headers(project_dir: Path) -> None:
         target.write_text(content)
 
 
+_ERROR_PAGES_SNIPPET = """        // 403, 404 and 500 are pages of the app (resources/js/pages/errors/Show).
+        Inertia::handleExceptionsUsing(new ErrorPage);
+
+"""
+
+_FALLBACK_ROUTE = """
+// Without it an unknown address skips the web middleware, session included, and its
+// 404 page would treat everyone as a guest.
+Route::fallback(fn () => abort(404));
+"""
+
+
+def _add_error_pages(project_dir: Path, starter_kit: str) -> None:
+    """
+    Show errors as pages of the app, and add a page for maintenance mode.
+
+    The files are copied as they are, because Blade and Jinja share the ``{{ }}`` syntax. Has to
+    run before the kit's formatters and the Pest conversion.
+    """
+    inertia = starter_kit in ("react", "vue")
+    for part in ("all", "inertia", starter_kit) if inertia else ("all", "livewire"):
+        shutil.copytree(SCAFFOLD_DIR / "error-pages" / part, project_dir, dirs_exist_ok=True)
+
+    routes = project_dir / "routes" / "web.php"
+    if routes.is_file():
+        routes.write_text(routes.read_text().rstrip("\n") + "\n" + _FALLBACK_ROUTE)
+
+    provider = project_dir / "app" / "Providers" / "AppServiceProvider.php"
+    if not inertia or not provider.is_file():
+        return
+    patched, count = _BOOT_METHOD_RE.subn(
+        lambda match: match.group(1) + _ERROR_PAGES_SNIPPET, provider.read_text(), count=1
+    )
+    if not count:
+        raise RuntimeError("Could not find boot() in AppServiceProvider.php to add the error pages.")
+    for name in ("App\\Exceptions\\ErrorPage", "Inertia\\Inertia"):
+        patched = _add_use_statement(patched, name)
+    provider.write_text(patched)
+
+
 _STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
 
 
@@ -1370,6 +1410,8 @@ def _build_inertia_project_zip_sync(
                 telescope=context["telescope"],
                 horizon=context["horizon"],
             )
+        if context.get("error_pages"):
+            _add_error_pages(project_dir, context["starter_kit"])
         npm_install = ["npm", "install"]
         if font_packages:
             npm_install += ["--save-dev", *font_packages]

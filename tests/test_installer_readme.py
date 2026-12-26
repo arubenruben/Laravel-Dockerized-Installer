@@ -157,7 +157,7 @@ def test_the_requirements_and_intro_cover_v2():
 
 CORPUS = "\n".join(
     [(ROOT / "api" / "services" / "installer_service.py").read_text()]
-    + [path.read_text() for path in sorted(SCAFFOLD_DIR.iterdir())]
+    + [path.read_text() for path in sorted(SCAFFOLD_DIR.rglob("*")) if path.is_file()]
 )
 
 # (what the README says, what the generator or templates contain for it)

@@ -140,7 +140,7 @@ def test_the_php_settings_limit_what_a_request_can_leave_behind(client):
 
 def test_no_template_sets_php_ini_values_per_request():
     # Per-request INI is a confirmed way to exploit CVE-2026-109619.
-    for template in installer_service.SCAFFOLD_DIR.iterdir():
+    for template in filter(Path.is_file, installer_service.SCAFFOLD_DIR.rglob("*")):
         text = template.read_text()
         assert not re.search(r"PHP_(ADMIN_)?VALUE", text), template.name
 

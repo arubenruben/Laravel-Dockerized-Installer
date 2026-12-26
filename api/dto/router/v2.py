@@ -202,6 +202,13 @@ async def new_inertia(
             "Requires `scheduler=true`."
         ),
     ),
+    error_pages: bool = Query(
+        default=False,
+        description=(
+            "Show 403, 404 and 500 errors as pages of the app, inside its layout, instead of Laravel's "
+            "own, and add a page for maintenance mode (`php artisan down --render=\"errors::503\"`)."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -305,6 +312,7 @@ async def new_inertia(
         "teams": teams,
         "testing_framework": testing_framework,
         "install_boost": install_boost,
+        "error_pages": error_pages,
         "telescope": telescope,
         "auth_features": auth_features,
     }

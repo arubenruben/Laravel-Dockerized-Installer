@@ -60,6 +60,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 {% if proxy_network %}| Proxy network | `{{ proxy_network }}` (external; staging/production `app` joins it and publishes no host port) |
 {% endif %}{% if install_boost %}| Laravel Boost | yes |
 {% endif %}{% if telescope %}| Laravel Telescope | yes (dev only) |
+{% endif %}{% if error_pages %}| Error pages | yes; see [Error pages](#error-pages) and [Maintenance mode](#maintenance-mode) |
 {% endif %}
 
 ## Useful commands
@@ -199,7 +200,13 @@ docker compose exec app php artisan boost:install
 The MCP server it registers is started by the agent with `php artisan boost:mcp`, which needs PHP on your machine. Without it, change that command in the agent's MCP configuration (e.g. `.mcp.json`) to `docker compose exec -T app php artisan boost:mcp`.
 {% endif %}
 
-## Staging and production
+{% if error_pages %}## Error pages
+
+A 403, 404 or 500 is shown as a page of the app, inside its layout for someone who is signed in. {% if starter_kit in ('react', 'vue') %}The page is `resources/js/pages/errors/Show.{{ 'tsx' if starter_kit == 'react' else 'vue' }}`, and `app/Exceptions/ErrorPage.php` decides when it is used and has the texts.{% else %}The pages are `resources/views/errors/*.blade.php`, and `resources/views/components/error-page.blade.php` is what they share.{% endif %} The texts go through `__()`, so translations in `lang/<locale>.json` apply to them. A 403 shows the message given to `abort(403, '…')` or by a policy, so write it for the person who reads it.
+
+A 500 shows Laravel's error screen instead while `APP_DEBUG=true`, and requests that expect JSON always get JSON. `Route::fallback()` at the end of `routes/web.php` is what gives an unknown address a session, so its page knows who is signed in. Because of it, a `POST` to an unknown address answers 405 instead of 404.
+
+{% endif %}## Staging and production
 
 `docker-compose.stage.yml` and `docker-compose.prod.yml` are two Compose projects (`{{ app_slug }}-stage` and `{{ app_slug }}-prod`) with their own containers and volumes, so both can run from the same checkout, even on the same host, without replacing each other. They run the image built from the `Dockerfile` (php-fpm + nginx, assets pre-built), with no source mount and no Vite service. Topics with their own sections: [Queue](#queue),{% if scheduler %} [Scheduled tasks](#scheduled-tasks),{% endif %} [Reverse proxy and TLS](#reverse-proxy-and-tls), [Storage and persistent data](#storage-and-persistent-data), [Resource limits](#resource-limits).
 
@@ -320,7 +327,22 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data 
 
 Output such as a generated password appears only in your terminal, and nothing in the entrypoint runs these commands, so it never lands in a persisted deploy log.
 
-### Frontend variables (`VITE_*`)
+{% if error_pages %}### Maintenance mode
+
+To show a maintenance page while you work on a deploy, run this in the running stack (add `--env-file <path>`, as for every command):
+
+```bash
+docker compose -f docker-compose.prod.yml exec -u www-data app php artisan down --render="errors::503" --retry=60 --secret=<secret>
+docker compose -f docker-compose.prod.yml exec -u www-data app php artisan up
+```
+
+- `--render="errors::503"` stores the page (`resources/views/errors/503.blade.php`) as it is at that moment, and the app is not started to show it. It uses no file from `public/build`.
+- `--retry=60` tells browsers to try again after 60 seconds, and the page reloads by itself.
+- `--secret` lets you in: open `<APP_URL>/<secret>` once, and the app works in that browser. Use a new random text each time.
+
+Only the running `app` container knows about it. A new container, such as the one a deploy creates, starts without maintenance mode{% if background %}, and `{{ background | join('` and `') }}` {{ 'keep' if background | length > 1 else 'keeps' }} running: stop {{ 'them' if background | length > 1 else 'it' }} too if the database must not change{% endif %}. The healthcheck keeps passing.
+
+{% endif %}### Frontend variables (`VITE_*`)
 
 The JavaScript bundle is built while the image is built, not when the container starts, so every `VITE_*` value is compiled into it at that moment. The `Dockerfile` builds from a throwaway copy of `.env.example` (`.env` is not in the build context), and those are the values the bundle gets: setting a `VITE_*` variable at deploy time, in the shell, the env file or the Compose file, changes nothing. The same goes for a variable that refers to another one, such as `VITE_APP_NAME="${APP_NAME}"` in the starter kits' `.env.example`: it takes the `APP_NAME` of that file, not the one you deploy with. To change a value, edit `.env.example` and rebuild the image. The bundle is public, so never put a secret in a `VITE_*` variable.
 
