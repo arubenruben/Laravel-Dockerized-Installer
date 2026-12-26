@@ -176,7 +176,7 @@ def test_a_setting_comes_from_the_environment(monkeypatch, raw, value):
     assert generation_limits._setting("MAX_CONCURRENT_BUILDS", 2, 1) == value
 
 
-def test_only_the_docker_image_has_an_hourly_limit_by_default():
+def test_only_the_space_has_an_hourly_limit_by_default():
     root = Path(__file__).parent.parent
     env = {name: value for name, value in os.environ.items() if name != "GENERATION_RATE_LIMIT"}
     show = "from services.generation_limits import limiter; print(limiter.per_hour, limiter.concurrent)"
