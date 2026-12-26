@@ -13,7 +13,7 @@ from main import app
 from services import installer_service
 
 DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
-PORTS = {"mysql": 3306, "postgres": 5432}
+PORTS = {"postgres": 5432, "mariadb": 3306, "mysql": 3306}
 
 
 @pytest.fixture

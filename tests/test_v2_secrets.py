@@ -17,7 +17,6 @@ SECRETS = {
     "APP_KEY": LARAVEL,
     "APP_PREVIOUS_KEYS": LARAVEL,
     "DB_PASSWORD": LARAVEL | {"db"},
-    "DB_ROOT_PASSWORD": {"db"},
     "REDIS_PASSWORD": LARAVEL | {"redis"},
     "MAIL_USERNAME": LARAVEL,
     "MAIL_PASSWORD": LARAVEL,
@@ -49,13 +48,12 @@ def _placeholders(value) -> set[str]:
 
 
 @pytest.mark.parametrize("stack", DEPLOY_STACKS)
-@pytest.mark.parametrize("db", ["mysql", "postgres", "sqlite"])
+@pytest.mark.parametrize("db", ["sqlite", "postgres", "mariadb", "mysql"])
 @pytest.mark.parametrize("queue", ["redis", "database", "sync"])
 def test_a_service_only_gets_the_secrets_it_uses(client, stack, db, queue):
     services = yaml.safe_load(_files(client, db=db, queue=queue)[stack])["services"]
     exists = {
         "DB_PASSWORD": db != "sqlite",
-        "DB_ROOT_PASSWORD": db == "mysql",
         "REDIS_PASSWORD": queue == "redis",
     }
 
@@ -65,7 +63,7 @@ def test_a_service_only_gets_the_secrets_it_uses(client, stack, db, queue):
 
 
 @pytest.mark.parametrize("stack", DEPLOY_STACKS)
-@pytest.mark.parametrize("db", ["mysql", "postgres"])
+@pytest.mark.parametrize("db", ["postgres", "mariadb", "mysql"])
 def test_secrets_are_only_ever_environment_variables(client, stack, db):
     compose = yaml.safe_load(_files(client, db=db, queue="redis")[stack])
 
@@ -101,3 +99,35 @@ def test_the_readme_separates_the_secrets_from_the_settings(client, params, secr
     assert listed == secrets
     assert "APP_URL" in settings and not settings & set(SECRETS)
     assert "`env_file: stack.env`" in section and "`APP_PREVIOUS_KEYS`" in section
+
+
+def test_the_readme_says_how_portainer_takes_the_file_and_the_values(client):
+    files = _files(client)
+    section = files["README.md"].split("\n### Deploying with Portainer\n")[1].split("\n### ")[0]
+
+    # A pasted file comes without the Dockerfile that `build` needs.
+    assert yaml.safe_load(files["docker-compose.prod.yml"])["services"]["app"]["build"] == "."
+    assert "once `build: .` is removed from `app`" in section
+    assert "`APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry" in section
+    assert "`'pa$ss'`" in section  # unquoted, Portainer hands `pa` to the containers
+
+
+@pytest.mark.parametrize("stack", DEPLOY_STACKS)
+@pytest.mark.parametrize("db, variable", [("mysql", "MYSQL_RANDOM_ROOT_PASSWORD"), ("mariadb", "MARIADB_RANDOM_ROOT_PASSWORD")])
+def test_nobody_has_to_choose_or_keep_the_root_password(client, stack, db, variable):
+    files = _files(client, db=db)
+
+    assert yaml.safe_load(files[stack])["services"]["db"]["environment"][variable] == "1"
+    assert not [name for name, text in files.items() if re.search(r"\bDB_ROOT_PASSWORD", text)]
+
+
+@pytest.mark.parametrize(
+    "db, command",
+    [
+        ("mysql", "ALTER USER 'laravel'@'%' IDENTIFIED BY '…'"),
+        ("mariadb", "SET PASSWORD = PASSWORD('…')"),  # it refuses ALTER USER from a normal user
+        ("postgres", "ALTER USER laravel PASSWORD '…'"),
+    ],
+)
+def test_the_readme_changes_the_password_with_a_command_the_database_accepts(client, db, command):
+    assert f"(as `laravel`: `{command}`)" in _files(client, db=db)["README.md"]

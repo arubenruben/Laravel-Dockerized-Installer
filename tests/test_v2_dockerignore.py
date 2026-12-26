@@ -12,7 +12,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from services.installer_service import INERTIA_SERVER_TEMPLATES_V2, SCAFFOLD_DIR
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 
 
 def _render(dest: str, db: str = "mysql") -> str:

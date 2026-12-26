@@ -45,7 +45,7 @@ Downloads an official Laravel release from GitHub and injects Docker scaffold fi
 | `version` | `string` | ✅ | — | Laravel release tag (e.g. `v11.0.0`) |
 | `php_version` | `string` | | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | | `8080` | Host port mapped to the app container |
-| `db` | `mysql` \| `postgres` \| `sqlite` | ✅ | — | Database engine |
+| `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | | `sqlite` | Database engine |
 | `app_name` | `string` | | `Laravel` | `APP_NAME` value in `.env` |
 
 **Archive contents:**
@@ -55,7 +55,7 @@ laravel-<version>-docker.zip
 └── laravel-<version>/
     ├── … (full Laravel source)
     ├── Dockerfile
-    ├── docker-compose.yml   ← app + db
+    ├── docker-compose.yml   ← app (+ db)
     ├── .env                 ← pre-filled, APP_KEY already set
     ├── .env.docker          ← backup copy
     └── README.md            ← Docker quick-start instructions
@@ -91,7 +91,7 @@ Runs `laravel new` **on the API server** with the requested options and returns 
 |---|---|---|---|
 | `php_version` | `string` | `8.4.27` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` | `8080` | Host port mapped to the Laravel app container |
-| `db` | `mysql` \| `postgres` \| `sqlite` | `mysql` | Database engine |
+| `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | `sqlite` | Database engine |
 | `app_name` | `string` | `my-app` | Application name and project directory |
 
 **Archive contents:**
@@ -101,7 +101,7 @@ laravel-<app_name>-inertia-<kit>-docker.zip
 └── <app_name>/
     ├── app/, config/, routes/, …  ← full Laravel project source
     ├── Dockerfile                 ← PHP CLI image for the Laravel backend
-    ├── docker-compose.yml         ← app + vite (Node.js, port 5173) + db
+    ├── docker-compose.yml         ← app + vite (Node.js, port 5173) (+ db)
     ├── entrypoint.sh              ← container startup script
     ├── .env                       ← the kit's .env + Docker settings, generated APP_KEY
     ├── .env.docker                ← backup copy (git-ignored, it holds the APP_KEY)
@@ -147,15 +147,13 @@ Every parameter of `/v1/new-inertia` is accepted with the same name, values and 
 | `queue` | `database` \| `redis` \| `sync` | `database` | Queue backend (`QUEUE_CONNECTION`). `database` and `redis` add a `worker` service to every stack; `redis` also adds a Redis service (password-protected and persistent in staging/production) and installs `predis/predis`. `sync` adds neither: jobs run inline in the web request |
 | `horizon` | `boolean` | `false` | Run the queue with Laravel Horizon instead of a plain worker, with its dashboard at `/horizon`. Requires `queue=redis`; any other value of `queue` is rejected with a `422` |
 | `worker_queues` | `string` | `default` | Queues the `worker` processes, separated by commas and in priority order (`high,default`). Goes into `queue:work --queue` or, with `horizon=true`, into the supervisor in `config/horizon.php`, where Horizon balances them by workload instead. No effect with `queue=sync` |
-| `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`, and schedules housekeeping there: pruning failed jobs and Telescope entries, `model:prune` and Horizon's metrics, as the other options require |
-| `security_headers` | `boolean` | `true` | Adds a middleware, and a test for it, that sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. `false` leaves the kit as it is |
+| `scheduler` | `boolean` | `true` | Adds a `scheduler` service to every stack that runs the tasks in `routes/console.php`. Without it nothing scheduled ever runs |
+| `housekeeping` | `boolean` | `false` | Schedules housekeeping in `routes/console.php`: deleting old failed jobs, finished batches and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. Requires `scheduler=true`; otherwise the request is rejected with a `422` |
 | `telescope` | `boolean` | `false` | Install `laravel/telescope` for local debugging, served at `/telescope` in the dev stack. It is a `require-dev` package, so the staging/production image does not contain it and still boots |
-| `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`. Omitted: it publishes `APP_PORT` |
+| `proxy_network` | `string` | — | Name of an existing external Docker network that a shared reverse proxy (Traefik, Caddy, nginx-proxy, …) is attached to: letters, digits, `_`, `.` and `-`, at most 64 characters. When set, `app` in staging/production publishes no host port and joins that network as `<app-slug>-stage` / `<app-slug>-prod`, and the slugified `app_name` can have at most 51 characters, so that the host names stay valid. Omitted: it publishes `APP_PORT` |
 | `max_upload_mb` | `integer` (1–1024) | `10` | Largest accepted file upload, in MB. Sets PHP's `upload_max_filesize` to it, and `post_max_size` plus nginx's `client_max_body_size` to it + 2 MB |
-| `ci_provider` | `none` \| `github` \| `gitlab` | `none` | Adds a pipeline that builds the `Dockerfile` and pushes the image to the provider's registry, for the staging/production stacks to deploy: `.github/workflows/docker-publish.yml` (GitHub Actions, `ghcr.io`) or `.gitlab-ci.yml` (GitLab CI, the project's Container Registry). The staging and production stacks then require `IMAGE_TAG`, so a deploy always names the image it runs. `none` adds no file |
-| `gitlab_runner` | `dind` \| `docker-socket` | `dind` | How the GitLab pipeline builds the image. `dind` uses Docker-in-Docker, for runners that allow privileged containers, such as GitLab.com's. `docker-socket` is for self-hosted runners that give jobs the host's Docker socket; the generated README explains how to set up such a runner safely. Requires `ci_provider=gitlab`; `docker-socket` with any other value is rejected with a `422` |
 
-Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, `gitlab_runner=docker-socket` without `ci_provider=gitlab`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
+Invalid values are rejected with `422`: a `php_version` without the latest security fixes (see [Security](#security)), `horizon=true` without `queue=redis`, a `locale` or `proxy_network` that does not match its pattern, an unknown `auth_features` value. A failure while generating the project returns `500`. Past the server's [limits](#limits) the answer is `429` or `503`.
 
 **Archive contents:**
 
@@ -164,7 +162,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
     ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
-    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker + db (+ redis)
+    ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
     ├── docker/
@@ -178,8 +176,6 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     ├── .env                           ← the kit's .env + Docker settings, generated APP_KEY
     ├── .env.stage.example, .env.prod.example  ← every deploy variable, secrets and settings apart
     ├── .env.docker                    ← backup copy (git-ignored, it holds the APP_KEY)
-    ├── .github/workflows/docker-publish.yml   ← only with ci_provider=github
-    ├── .gitlab-ci.yml                         ← only with ci_provider=gitlab
     └── README.md                      ← quick start and staging/production guide for these options
 ```
 
@@ -201,6 +197,8 @@ Source patches applied to the generated Laravel project (the generator is shared
 
 - **Reverse proxy:** `trustProxies` for the `X-Forwarded-*` headers in `bootstrap/app.php`, and `URL::forceScheme('https')` when `APP_URL` is `https://`, so URLs are not generated as `http://` behind a TLS-terminating proxy and the real client IP is seen. The headers are only believed from the addresses in `config/trustedproxy.php` (the private ranges, or `TRUSTED_PROXIES`).
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
+- **Security headers:** with `SECURITY_HEADERS=true` (off by default), a middleware sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. It is a run-time setting, so changing it needs no new image.
+- **Logs of scheduled commands:** the `stderr` log channel writes to `LOG_STDERR_STREAM` when it is set, as the staging/production entrypoint does. Laravel's scheduler discards the output of the commands it runs, and their errors would go with it.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
 - **Fonts:** the kit's font comes from an npm package (`@fontsource/…`) instead of `fonts.bunny.net`, which `vite build` would otherwise have to reach: an outage or a firewall would fail the image build.
 - **Vite dev server:** `server.host` and `hmr.host` are pinned, so `public/hot` points at an address the browser can reach.
@@ -234,14 +232,14 @@ Generating a project (`/v1/new-inertia`, `/v2/new-inertia`) runs Composer and np
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time. While that many are running, another request gets a `503` |
-| `GENERATION_RATE_LIMIT` | `5` | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` turns the limit off, e.g. on your own machine |
+| `MAX_CONCURRENT_BUILDS` | `2` | Projects generated at the same time, by all clients together. While that many are running, another request gets a `503` |
+| `GENERATION_RATE_LIMIT` | `0`; `5` in the Docker image | Projects a client (IP address) can generate per hour. Past it, the client gets a `429`. `0` means no limit |
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
 `429` and `503` come with a `Retry-After` header. The counts are kept in memory, per server process.
 
-**Behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
+**With an hourly limit behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
 
 ---
 
@@ -305,7 +303,7 @@ api/
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in
-    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker + db (+ redis)
+    ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
     ├── DeployConfigTest.php.j2    v2 test that the Docker files and Laravel's config agree
@@ -315,7 +313,5 @@ api/
     ├── dev.entrypoint.sh.j2       v2 dev entrypoint
     ├── prod.entrypoint.sh.j2      v2 staging/production entrypoint (web and worker modes)
     ├── dockerignore.j2            v2 .dockerignore
-    ├── github-docker-publish.yml.j2   GitHub Actions image pipeline (ci_provider=github)
-    ├── gitlab-ci.yml.j2           GitLab CI image pipeline (ci_provider=gitlab)
     └── README.inertia-v2.md.j2    README template for v2 projects
 ```
