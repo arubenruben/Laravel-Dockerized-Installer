@@ -31,8 +31,9 @@ class DeployConfigTest extends TestCase
                 foreach (array_diff($read[1], $passed[1], $defaultsAccepted) as $variable) {
                     $this->fail(
                         'config/'.basename($file)." reads {$variable}, but {$stack} does not pass it to the app, ".
-                        "so a value set on the host is ignored. Add `{$variable}: \${{ '{' }}{$variable}:-}` to ".
-                        'x-app-environment in both stacks, or, if its default is fine, add it to the list in this test.'
+                        "so a value set on the host is ignored. Add `{$variable}: \${{ '{' }}{$variable}:-default}` to ".
+                        'x-app-environment in both stacks, with the default that the config file uses (`null` if it has none), '.
+                        'or, if its default is always fine, add it to the list in this test.'
                     );
                 }
             }

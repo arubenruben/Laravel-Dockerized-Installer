@@ -120,6 +120,13 @@ def test_the_queues_are_in_the_command_of_every_worker(client, queue):
         assert "--queue=high,default" in _worker(files, stack)["command"]
 
 
+def test_a_queue_name_ending_in_a_colon_stays_a_string_in_the_compose_files(client):
+    files = _files(client, queue="database", worker_queues="high:")
+
+    for stack in DEPLOY_STACKS:
+        assert "--queue=high:" in _worker(files, stack)["command"]
+
+
 def test_horizon_gets_the_queues_in_its_supervisor(client):
     files = _files(client, queue="redis", horizon="true", worker_queues="high,default")
 
@@ -152,3 +159,10 @@ def test_the_readme_explains_queues_scaling_and_retry_after(client, params):
     assert "`high`, `default`" in section
     assert ("maxProcesses" if "horizon" in params else "QUEUE_WORKERS=3") in section
     assert "_QUEUE_RETRY_AFTER" in section
+
+
+@pytest.mark.parametrize("db, warned", [("sqlite", True), ("mysql", False), ("postgres", False)])
+def test_the_readme_advises_against_several_workers_on_sqlite(client, db, warned):
+    readme = _files(client, queue="database", db=db)["README.md"]
+
+    assert ("database is locked" in readme) is warned

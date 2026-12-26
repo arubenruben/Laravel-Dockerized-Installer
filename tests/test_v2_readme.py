@@ -25,11 +25,10 @@ from main import app
 from services import installer_service
 from services.installer_service import slugify_app_name
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 # (queue, horizon): Horizon needs Redis, so it is only combined with it.
 QUEUES = [("database", False), ("redis", False), ("redis", True), ("sync", False)]
 PROXIES = [None, "proxy-net"]
-CI_PROVIDERS = ["none", "github", "gitlab"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
 # The options that only change the wording of the README, each tried on its own.
@@ -108,8 +107,8 @@ def _text(archive: zipfile.ZipFile, name: str) -> str:
     return archive.read(f"{root}/{name}").decode()
 
 
-def _combo(db, queue, horizon, proxy, ci="none", **extra) -> dict:
-    params = {"db": db, "queue": queue, "horizon": str(horizon).lower(), "ci_provider": ci, **extra}
+def _combo(db, queue, horizon, proxy, **extra) -> dict:
+    params = {"db": db, "queue": queue, "horizon": str(horizon).lower(), **extra}
     if proxy:
         params["proxy_network"] = proxy
     return params
@@ -202,13 +201,12 @@ def _assert_well_formed(readme: str) -> None:
 # ── Renders for every combination ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("ci", CI_PROVIDERS)
 @pytest.mark.parametrize("proxy", PROXIES)
 @pytest.mark.parametrize("telescope", [False, True])
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 @pytest.mark.parametrize("db", DBS)
-def test_readme_renders_for_every_option_combination(client, db, queue, horizon, telescope, proxy, ci):
-    params = _combo(db, queue, horizon, proxy, ci, telescope=str(telescope).lower())
+def test_readme_renders_for_every_option_combination(client, db, queue, horizon, telescope, proxy):
+    params = _combo(db, queue, horizon, proxy, telescope=str(telescope).lower())
     readme = _text(_get_project(client, **params), "README.md")
 
     _assert_well_formed(readme)
@@ -218,7 +216,6 @@ def test_readme_renders_for_every_option_combination(client, db, queue, horizon,
     assert config["Queue"] == queue
     assert ("Horizon" in config) == horizon
     assert ("Proxy network" in config) == bool(proxy)
-    assert ("CI pipeline" in config) == (ci != "none")
     assert ("Laravel Telescope" in config) == telescope
     assert {"Locale", "Max upload size"} <= set(config)  # the options every project has
 
@@ -273,7 +270,7 @@ def _stack_rows(readme: str) -> dict[str, list[str]]:
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 @pytest.mark.parametrize("db", DBS)
 def test_stack_table_lists_exactly_the_services_of_the_compose_files(client, db, queue, horizon, proxy):
-    archive = _get_project(client, **_combo(db, queue, horizon, proxy, php_version="8.3", app_port="9090"))
+    archive = _get_project(client, **_combo(db, queue, horizon, proxy, php_version="8.5", app_port="9090"))
     rows = _stack_rows(_text(archive, "README.md"))
     dev, stage, prod = (yaml.safe_load(_text(archive, name))["services"] for name in ("docker-compose.yml", *STACKS))
 
@@ -289,7 +286,7 @@ def test_stack_table_lists_exactly_the_services_of_the_compose_files(client, db,
 @pytest.mark.parametrize("db", DBS)
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, db, queue, horizon):
-    archive = _get_project(client, **_combo(db, queue, horizon, None, php_version="8.3", app_port="9090"))
+    archive = _get_project(client, **_combo(db, queue, horizon, None, php_version="8.5", app_port="9090"))
     rows = _stack_rows(_text(archive, "README.md"))
     dev = yaml.safe_load(_text(archive, "docker-compose.yml"))["services"]
     dockerfile = _text(archive, "Dockerfile")
@@ -302,12 +299,12 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)
 
         if "build" in service:
-            assert dockerfile.startswith("FROM php:8.3-fpm-alpine\n")
-            assert "php:8.3-fpm-alpine" in image
+            assert dockerfile.startswith("FROM php:8.5-fpm-alpine\n")
+            assert "php:8.5-fpm-alpine" in image
         elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
         elif name == "vite":
-            assert image.startswith(f"{service['image']},") and service["image"] == "php:8.3-cli-alpine"
+            assert image.startswith(f"{service['image']},") and service["image"] == "php:8.5-cli-alpine"
             assert "apk add --no-cache nodejs npm" in service["command"]
         else:
             assert image == service["image"], name
@@ -365,7 +362,6 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     assert required == {"APP_KEY", "APP_URL"} | ({"DB_PASSWORD"} if db != "sqlite" else set()) | (
         {"REDIS_PASSWORD"} if queue == "redis" else set()
     ) | MAIL_REQUIRED
-    assert [row[1] for row in rows if "`DB_ROOT_PASSWORD`" in row[0]] == (["first deploy"] if db == "mysql" else [])
     assert not MAIL_REQUIRED & _placeholders(_text(archive, "docker-compose.stage.yml"))[1]
 
 
@@ -396,16 +392,16 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
     archive = _get_project(client, db="mysql", queue="redis", app_port="9090")
     compose = _text(archive, stack)
     project_env = _text(archive, ".env")
-    everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n"
+    everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nREDIS_PASSWORD=x\n"
     everything += "".join(f"{name}=x\n" for name in sorted(MAIL_REQUIRED - {"MAIL_PASSWORD"})) + "MAIL_PASSWORD=x\n"
 
     # The generated `.env` is read when no --env-file is given, and its dev values satisfy the guards
-    # for APP_KEY, APP_URL and DB_PASSWORD. DB_ROOT_PASSWORD and REDIS_PASSWORD are not in it.
+    # for APP_KEY, APP_URL and DB_PASSWORD. REDIS_PASSWORD is not in it.
     result = _compose_config(tmp_path, compose, None, dot_env=project_env)
     assert result.returncode != 0
     assert re.search(r"required variable \w+ is missing", result.stderr), result.stderr
     partial = _compose_config(
-        tmp_path, compose, None, dot_env=project_env + "\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
+        tmp_path, compose, None, dot_env=project_env + "\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
     )
     assert partial.returncode == 0, partial.stderr
     assert "APP_URL: http://localhost:9090" in partial.stdout
@@ -425,6 +421,22 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
     for value in ("'pa$ss'", "pa$$ss"):
         dollar = _compose_config(tmp_path, compose, everything + f"MAIL_PASSWORD={value}\n")
         assert "MAIL_PASSWORD: pa$$ss" in dollar.stdout, value
+
+
+@pytest.mark.parametrize(
+    ("queue", "scheduler", "sentence"),
+    [
+        ("sync", "false", "run `docker compose restart app`: the running server keeps the values it started with."),
+        ("sync", "true", "run `docker compose restart app scheduler`: the running containers keep the values they started with."),
+        ("redis", "false", "run `docker compose restart app worker`: the running containers keep the values they started with."),
+        ("redis", "true", "run `docker compose restart app worker scheduler`: the running containers keep the values they started with."),
+    ],
+)
+def test_readme_says_a_changed_env_value_needs_a_restart(client, queue, scheduler, sentence):
+    """`artisan serve --no-reload`, the worker and the scheduler don't see a changed `.env` value until they restart."""
+    readme = _text(_get_project(client, queue=queue, scheduler=scheduler), "README.md")
+
+    assert f"After changing any other variable in `.env`, {sentence}" in readme
 
 
 def test_the_readme_example_command_and_notes_exist(client):
@@ -449,7 +461,7 @@ def test_the_readme_example_command_and_notes_exist(client):
 
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 def test_the_staging_and_production_section_covers_what_the_issue_lists(client, queue, horizon):
-    readme = _text(_get_project(client, **_combo("sqlite", queue, horizon, "proxy-net", "github")), "README.md")
+    readme = _text(_get_project(client, **_combo("sqlite", queue, horizon, "proxy-net")), "README.md")
     section = _section(readme, "## Staging and production")
 
     assert [line for line in section.splitlines() if line.startswith("### ")] == [
@@ -467,13 +479,14 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "[Storage and persistent data](#storage-and-persistent-data)",
         "[Reverse proxy and TLS](#reverse-proxy-and-tls)",
         "[Resource limits](#resource-limits)",
-        "[CI pipeline](#ci-pipeline)",
         "`APP_PORT` has no effect",
         "compiled into it",
         "`.env.example`",
         "never put a secret in a `VITE_*` variable",
         "exec -u www-data app php artisan",
         "docker compose -f docker-compose.prod.yml pull",
+        "keep `--no-build`",
+        "remove `build: .` from `app`",
     ):
         assert text in section, text
     assert ("`WORKER_STOP_GRACE_PERIOD`" in section) == (queue != "sync")
@@ -487,8 +500,6 @@ def test_the_section_leaves_out_what_the_project_does_not_have(client):
     readme = _text(_get_project(client, db="sqlite", queue="sync"), "README.md")
     section = _section(readme, "## Staging and production")
 
-    assert "CI pipeline" not in section and "docker-publish" not in section
-    assert "ci_provider=github" in section  # says how to get one instead
     assert "WORKER_STOP_GRACE_PERIOD" not in readme
     assert "`worker`" not in section and "REDIS_PASSWORD" not in readme and "DB_PASSWORD" not in readme
     assert "Both stacks listen on the host port `APP_PORT`" in section

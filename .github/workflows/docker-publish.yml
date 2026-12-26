@@ -1,4 +1,4 @@
-name: Test and publish
+name: Publish Docker image
 
 on:
   push:
@@ -13,10 +13,9 @@ on:
       - main
       - master
       - develop
-  # Rebuilt without the layer cache every week, and on demand, so that OS security updates (PHP's
-  # among them) reach the published image even when the repository does not change.
-  schedule:
-    - cron: "23 4 * * 1"
+  # Run by hand to rebuild the image without the layer cache, so that OS security updates (PHP's
+  # among them) reach it even when the repository does not change. Never on a schedule: when the
+  # image's PHP changes is a decision, not a side effect of the calendar.
   workflow_dispatch:
 
 env:
@@ -24,15 +23,8 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  test:
-    name: Test
-    uses: ./.github/workflows/tests.yml
-    permissions:
-      contents: read
-
   build-and-push:
     name: Build and push
-    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -77,29 +69,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           pull: true
-          no-cache: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          no-cache: ${{ github.event_name == 'workflow_dispatch' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  # Deploys the repository to the Hugging Face Space, which builds its own image.
-  sync-space:
-    name: Sync to HF Space
-    needs: test
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          lfs: true
-
-      - name: Sync
-        uses: huggingface/hub-sync@v0.4.0
-        with:
-          github_repo_id: ${{ github.repository }}
-          huggingface_repo_id: arubenruben/laravel-dockerized-installer
-          hf_token: ${{ secrets.HF_TOKEN }}
-          space_sdk: docker

@@ -25,7 +25,7 @@ from main import app
 from services import installer_service
 
 ROOT = "demo/"
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["database", "redis"]  # the ones with a worker
 ALL_QUEUES = [*QUEUES, "sync"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
@@ -168,7 +168,7 @@ def test_dev_redis_queue_adds_a_healthy_redis_the_app_waits_for(client, db):
     }
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres"])
+@pytest.mark.parametrize("db", ["postgres", "mariadb", "mysql"])
 def test_dev_app_still_waits_for_the_database(client, db):
     services = _compose(_get_project(client, db=db, queue="redis"), "docker-compose.yml")["services"]
 

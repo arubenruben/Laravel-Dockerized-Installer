@@ -52,6 +52,11 @@ find storage bootstrap/cache ! -user www-data -exec chown www-data:www-data {} +
 
 # ── 2. Worker mode ───────────────────────────────────────────────────────────
 if [ "$#" -gt 0 ]; then
+    # The scheduler sends the output of the commands it runs to /dev/null, and with it
+    # what they log to stderr. File descriptor 3 stays connected to the container's
+    # output; config/logging.php reads this variable.
+    exec 3>&2
+    export LOG_STDERR_STREAM=php://fd/3
     exec su-exec www-data "$@"
 fi
 

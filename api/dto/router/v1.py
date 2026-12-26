@@ -13,7 +13,6 @@ from services.installer_service import (
 )
 from services.php_versions import (
     DEFAULT_PHP_VERSION,
-    INERTIA_MINIMUM_PHP_BRANCH,
     PHP_VERSION_DESCRIPTION,
     PHP_VERSION_PATTERN,
     php_version_error,
@@ -54,8 +53,8 @@ async def download(
         le=65535,
         description="Host port mapped to Nginx port 80 in docker-compose.yml",
     ),
-    db: Literal["mysql", "postgres", "sqlite"] = Query(
-        ...,
+    db: Literal["sqlite", "postgres", "mariadb", "mysql"] = Query(
+        default="sqlite",
         description="Database engine to use",
     ),
     app_name: str = Query(
@@ -68,7 +67,7 @@ async def download(
     then renders and injects Docker scaffold files:
 
     - `Dockerfile` – PHP `php_version`-cli image (default: the first 8.4 release with the latest security fixes)
-    - `docker-compose.yml` – app + nginx + MySQL 8 + Redis 7, exposed on `app_port` (default: 8080)
+    - `docker-compose.yml` – app + the chosen database, exposed on `app_port` (default: 8080)
     - `docker/nginx/default.conf` – Nginx virtual host
     - `.env.docker` – pre-filled environment variables for Docker
 
@@ -79,8 +78,8 @@ async def download(
         raise HTTPException(
             status_code=422,
             detail=(
-                f"{error} A Laravel release that only runs on an unfixed PHP branch can no longer "
-                "be generated."
+                f"{error} A Laravel release that does not run on PHP 8.4 or later can no longer be "
+                "generated."
             ),
         )
 
@@ -208,8 +207,8 @@ async def new_inertia(
         le=65535,
         description="Host port mapped to the Laravel app container (port 8000 inside).",
     ),
-    db: Literal["mysql", "postgres", "sqlite"] = Query(
-        default="mysql",
+    db: Literal["sqlite", "postgres", "mariadb", "mysql"] = Query(
+        default="sqlite",
         description="Database engine to configure in docker-compose.yml and .env.",
     ),
     app_name: str = Query(
@@ -233,7 +232,7 @@ async def new_inertia(
     ``vendor/``, ``node_modules/``, and ``.git/`` are excluded from the archive —
     they are installed/created when the containers start.
     """
-    if error := php_version_error(php_version, minimum_branch=INERTIA_MINIMUM_PHP_BRANCH):
+    if error := php_version_error(php_version):
         raise HTTPException(status_code=422, detail=error)
 
     unknown = [f for f in auth_features if f not in AUTH_FEATURE_KEYS]
