@@ -3,6 +3,20 @@ services:
     image: ghcr.io/arubenruben/laravel-dockerized-installer:${IMAGE_TAG:-latest}
     container_name: ${CONTAINER_NAME:-laravel_installer_api}
     restart: unless-stopped
+    # Generating a project runs the code of hundreds of packages. The container has no root
+    # rights to begin with, and can't get any.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # Reaps what is left of the commands that a generation had to kill.
+    init: true
+    mem_limit: ${MEM_LIMIT:-3g}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     ports:
       - "${HOST_PORT:-8000}:8000"
     environment:

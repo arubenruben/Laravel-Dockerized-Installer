@@ -10,7 +10,7 @@ pinned: false
 # Laravel Dockerized Installer
 
 A FastAPI service that generates ready-to-use Docker-packaged Laravel projects on demand.
-Every endpoint runs entirely on the server — the returned zip only requires `docker compose up --build` to start.
+Everything runs on the server: the returned zip only requires `docker compose up --build` to start.
 
 ---
 
@@ -18,8 +18,7 @@ Every endpoint runs entirely on the server — the returned zip only requires `d
 
 - [uv](https://docs.astral.sh/uv/), which installs Python 3.14 and the dependencies
 - Docker + Docker Compose
-- **PHP ≥ 8.4 + Composer** — required on the API server for `/v2/new-inertia`
-- **Node.js ≥ 22 + npm** — required on the API server for `/v2/new-inertia`
+- **PHP ≥ 8.4 + Composer** and **Node.js ≥ 22 + npm**, on the server that runs the API
 
 > The API's Docker image contains all of this: PHP 8.4, Composer and Node.js 26.
 
@@ -33,40 +32,6 @@ Swagger UI available at `http://localhost:8000/docs`.
 ---
 
 ## API
-
-### `GET /v1/release` — Docker-ready Laravel release zip
-
-Downloads an official Laravel release from GitHub and injects Docker scaffold files into the archive.
-
-| Parameter | Type | Required | Default | Description |
-|---|---|---|---|---|
-| `version` | `string` | ✅ | — | Laravel release tag (e.g. `v11.0.0`) |
-| `php_version` | `string` | | `8.4.29` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
-| `app_port` | `integer` | | `8080` | Host port mapped to the app container |
-| `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | | `sqlite` | Database engine |
-| `app_name` | `string` | | `Laravel` | `APP_NAME` value in `.env` |
-
-**Archive contents:**
-
-```
-laravel-<version>-docker.zip
-└── laravel-<version>/
-    ├── … (full Laravel source)
-    ├── Dockerfile
-    ├── docker-compose.yml   ← app (+ db)
-    ├── .env                 ← pre-filled, APP_KEY already set
-    ├── .env.docker          ← backup copy
-    └── README.md            ← Docker quick-start instructions
-```
-
-**Quick start:**
-
-```bash
-unzip laravel-v11.0.0-docker.zip && cd laravel-v11.0.0
-docker compose up --build
-```
-
----
 
 ### `GET /v2/new-inertia` — deployable Laravel + Inertia.js zip (php-fpm + nginx, staging/production stacks)
 
@@ -90,7 +55,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `php_version` | `string` | `8.4.29` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` (1024–65535) | `8080` | Host port of the app in the **dev** stack. Staging and production publish `APP_PORT` (default `8000` for production, `8001` for staging) unless `proxy_network` is set |
 | `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | `sqlite` | Database engine |
-| `app_name` | `string` | `my-app` | Application name and project directory |
+| `app_name` | `string` | `my-app` | Application name and project directory, at most 63 characters |
 
 #### Deployment and feature parameters
 
@@ -193,11 +158,19 @@ docker build --target api -t laravel-installer .
 docker run --rm -p 8000:8000 laravel-installer
 ```
 
-The list of Laravel releases that `/v1/release` offers is fetched from GitHub in the background and refreshed every 6 hours. If GitHub cannot be reached, everything else works, and `/v1/release` answers `503` until the list arrives.
+### What a generation can reach
+
+Generating a project runs the code of its Composer and npm packages on the server. To limit what a malicious one could do:
+
+- The commands only get a short list of environment variables: `PATH`, the locale, the proxy and certificate settings, and those of Composer (`COMPOSER_*`), npm (`npm_config_*`) and PHP. Any other secret of the server stays out of their environment.
+- Every generation has its own empty `HOME` and temporary folder, so they don't use the settings in yours: set a private registry or a login with those variables. Only the downloads are kept, in `~/.cache/laravel-installer`.
+- In the image, the API runs as a user that can't change the API's own files. `docker-compose.yml` also takes away every privilege and limits the memory (`MEM_LIMIT`, `3g` by default).
+
+They still run as the same user as the API, next to the other generations, and can use the network. Don't keep secrets on that server that it doesn't need.
 
 ### Limits
 
-Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for a minute or more, so it is limited. The other endpoints are not. Set these variables to change the limits:
+Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for a minute or more, so it is limited. Set these variables to change the limits:
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -206,7 +179,7 @@ Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
-`429` and `503` come with a `Retry-After` header. The counts are kept in memory, per server process.
+`429` and `503` come with a `Retry-After` header. When a client closes the connection, its generation stops and the place is free again after a few seconds; it still counts towards the hourly limit. The counts are kept in memory, per server process.
 
 **With an hourly limit behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
 
@@ -262,18 +235,13 @@ pyproject.toml, uv.lock            Python version, dependencies and their exact 
 api/
 ├── main.py                        FastAPI application entry point
 ├── dto/router/
-│   ├── v1.py                      Route definitions (/v1/release)
 │   └── v2.py                      Route definitions (/v2/new-inertia)
 ├── services/
-│   ├── github_service.py          Fetches Laravel release list and source zips from GitHub
 │   ├── generation_limits.py       How many projects are generated at once, per client and for how long
 │   ├── php_versions.py            Oldest patched release of each PHP branch, and the default
 │   └── installer_service.py       Builds zip archives (server-side scaffolding + Jinja2 templates)
 └── scaffold/
-    ├── Dockerfile.j2              Dockerfile for standard releases
-    ├── docker-compose.yml.j2      Compose file for standard releases
     ├── wait-for-db.sh.j2          Waits for the database; included by both v2 entrypoints
-    ├── README.docker.md.j2        README template for standard releases
     ├── .env.docker.j2             Docker overrides for .env (merged into the kit's .env)
     │
     ├── Dockerfile-inertia-v2.j2   v2 Dockerfile: php-fpm + nginx, dependencies and assets built in

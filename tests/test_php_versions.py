@@ -1,13 +1,12 @@
 """
-``php_version``: only releases with the latest security fixes are accepted, on every endpoint,
-and the default is a pinned, fixed release.
+``php_version``: only releases with the latest security fixes are accepted, and the default
+is a pinned, fixed release.
 """
 
 import configparser
 import io
 import re
 import zipfile
-from enum import Enum
 from pathlib import Path
 
 import pytest
@@ -15,12 +14,10 @@ import yaml
 from fastapi.testclient import TestClient
 
 from main import app
-from services import github_service, installer_service
+from services import installer_service
 from services.php_versions import DEFAULT_PHP_VERSION, MINIMUM_PHP_RELEASES, php_version_error
 
 REPO = Path(__file__).parent.parent
-INERTIA = "/v2/new-inertia"
-RELEASE = "/v1/release"
 
 
 @pytest.fixture
@@ -33,22 +30,13 @@ def client(monkeypatch):
         elif cmd[:3] == ["php", "artisan", "key:generate"]:
             (Path(cwd) / ".env").write_text("APP_KEY=base64:test\n")
 
-    async def fake_download(version: str) -> bytes:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr("laravel-framework-12.0.0/composer.json", "{}")
-        return buffer.getvalue()
-
     monkeypatch.setattr(installer_service, "_run", fake_run)
     monkeypatch.setattr(installer_service, "_build_env", lambda: {})
-    monkeypatch.setattr(github_service, "get_version_enum", lambda: Enum("LaravelVersion", {"latest": "v12.0.0"}))
-    monkeypatch.setattr(github_service, "download_release_zip", fake_download)
     return TestClient(app)
 
 
-def _get(client: TestClient, path: str, **params):
-    extra = {"version": "v12.0.0", "db": "mysql"} if path == RELEASE else {"app_name": "demo"}
-    return client.get(path, params={**extra, **params})
+def _get(client: TestClient, **params):
+    return client.get("/v2/new-inertia", params={"app_name": "demo", **params})
 
 
 def _files(response) -> dict[str, str]:
@@ -61,37 +49,28 @@ def _files(response) -> dict[str, str]:
 # ── Validation ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize(
     "version, minimum",
     [("8.4.28", "8.4.29"), ("8.4.0", "8.4.29"), ("8.5.13", "8.5.14")],
 )
-def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, path, version, minimum):
-    response = _get(client, path, php_version=version)
+def test_a_vulnerable_patch_release_is_rejected_naming_the_minimum(client, version, minimum):
+    response = _get(client, php_version=version)
 
     assert response.status_code == 422
     assert f"{minimum}." in response.json()["detail"]
 
 
-@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", ["8.3", "8.3.38", "8.2.35", "7.4", "8.6", "8.6.0", "9.9.9"])
-def test_a_branch_that_is_not_in_the_table_is_rejected_naming_the_minimum(client, path, version):
-    response = _get(client, path, php_version=version)
+def test_a_branch_that_is_not_in_the_table_is_rejected_naming_the_minimum(client, version):
+    response = _get(client, php_version=version)
 
     assert response.status_code == 422
     assert "Use 8.4 or 8.5: the minimum is 8.4.29." in response.json()["detail"]
 
 
-def test_the_release_endpoint_says_why_an_old_laravel_can_not_be_generated(client):
-    detail = _get(client, RELEASE, php_version="8.3").json()["detail"]
-
-    assert "does not run on PHP 8.4 or later" in detail
-
-
-@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", ["8", "8.4.29.1", "8.4-fpm", "latest", "8.4.29\nRUN x"])
-def test_anything_but_a_branch_or_a_release_is_rejected(client, path, version):
-    assert _get(client, path, php_version=version).status_code == 422
+def test_anything_but_a_branch_or_a_release_is_rejected(client, version):
+    assert _get(client, php_version=version).status_code == 422
 
 
 def test_patch_numbers_are_compared_as_numbers():
@@ -102,18 +81,14 @@ def test_patch_numbers_are_compared_as_numbers():
 # ── Generated files ──────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", [RELEASE, INERTIA])
 @pytest.mark.parametrize("version", [None, "8.4", "8.4.29", "8.5.14"])
-def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(client, path, version):
-    files = _files(_get(client, path, **({"php_version": version} if version else {})))
+def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(client, version):
+    files = _files(_get(client, **({"php_version": version} if version else {})))
     expected = version or "8.4.29"
 
-    sapi = "fpm" if path == INERTIA else "cli"
-    assert files["Dockerfile"].startswith(f"FROM php:{expected}-{sapi}-alpine")
-    if path == INERTIA:
-        vite = yaml.safe_load(files["docker-compose.yml"])["services"]["vite"]
-        if vite["image"].startswith("php:"):
-            assert vite["image"] == f"php:{expected}-cli-alpine"
+    assert files["Dockerfile"].startswith(f"FROM php:{expected}-fpm-alpine")
+    vite = yaml.safe_load(files["docker-compose.yml"])["services"]["vite"]
+    assert vite["image"] == f"php:{expected}-cli-alpine"
 
 
 def test_the_default_is_the_minimum_of_its_branch():
@@ -122,7 +97,7 @@ def test_the_default_is_the_minimum_of_its_branch():
 
 
 def test_the_php_settings_limit_what_a_request_can_leave_behind(client):
-    ini = _files(_get(client, "/v2/new-inertia"))["docker/php/app.ini"]
+    ini = _files(_get(client))["docker/php/app.ini"]
     parser = configparser.ConfigParser(comment_prefixes=(";",))
     parser.read_string("[php]\n" + ini)
     settings = parser["php"]
@@ -140,9 +115,8 @@ def test_no_template_sets_php_ini_values_per_request():
         assert not re.search(r"PHP_(ADMIN_)?VALUE", text), template.name
 
 
-@pytest.mark.parametrize("path", [RELEASE, INERTIA])
-def test_the_generated_readme_explains_security_updates(client, path):
-    readme = _files(_get(client, path))["README.md"]
+def test_the_generated_readme_explains_security_updates(client):
+    readme = _files(_get(client))["README.md"]
     section = readme.split("\n## Security updates\n")[1].split("\n## ")[0]
 
     assert "build --pull" in section
@@ -150,7 +124,7 @@ def test_the_generated_readme_explains_security_updates(client, path):
 
 
 def test_the_generated_readme_lists_the_minimum_of_every_branch(client):
-    section = _files(_get(client, "/v2/new-inertia"))["README.md"].split("\n## Security updates\n")[1].split("\n## ")[0]
+    section = _files(_get(client))["README.md"].split("\n## Security updates\n")[1].split("\n## ")[0]
     sentence = section.split("latest security fixes were ")[1].split(". ")[0]
 
     assert re.findall(r"\d+\.\d+\.\d+", sentence) == list(MINIMUM_PHP_RELEASES.values())

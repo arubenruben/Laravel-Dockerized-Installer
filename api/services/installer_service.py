@@ -1,15 +1,14 @@
 import asyncio
-import base64
 import io
 import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import subprocess
 import tempfile
 import textwrap
+import threading
 import time
 import zipfile
 from contextlib import suppress
@@ -25,15 +24,6 @@ from services.php_versions import MINIMUM_PHP_RELEASES
 logger = logging.getLogger(__name__)
 
 SCAFFOLD_DIR = Path(__file__).parent.parent / "scaffold"
-
-# Maps each template file (relative to SCAFFOLD_DIR) to its destination
-# path inside the zip (relative to the Laravel root folder).
-TEMPLATES: list[tuple[str, str]] = [
-    ("Dockerfile.j2", "Dockerfile"),
-    ("docker-compose.yml.j2", "docker-compose.yml"),
-    (".env.docker.j2", ".env.docker"),
-    ("README.docker.md.j2", "README.md"),
-]
 
 # A template entry for the server-generated Inertia projects: (template file,
 # destination path), plus an optional dict of extra context for rendering that
@@ -96,11 +86,6 @@ _jinja_env = Environment(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def generate_app_key() -> str:
-    """Generate a Laravel-compatible APP_KEY (base64:… of 32 random bytes)."""
-    return "base64:" + base64.b64encode(secrets.token_bytes(32)).decode()
 
 
 def slugify_app_name(app_name: str) -> str:
@@ -1078,14 +1063,49 @@ def _format_code(project_dir: Path, env: dict) -> None:
         _run(["npm", "run", "check:fix"], cwd=project_dir, env=env, timeout=120)
 
 
+# What the commands may know of this process's environment. They run the code of hundreds of
+# packages, so everything else, such as a secret of the server, stays out.
+_PASSED_VARIABLE_RE = re.compile(
+    r"PATH|TZ|LANG|LANGUAGE|LC_\w+"
+    r"|(HTTP|HTTPS|ALL|NO)_PROXY|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS"
+    r"|COMPOSER_\w+|NPM_CONFIG_\S+|PHPRC|PHP_INI_SCAN_DIR",
+    re.IGNORECASE,
+)
+
+
 def _build_env() -> dict[str, str]:
-    """The environment of every command: this one, without colours."""
-    return {**os.environ, "TERM": "dumb", "NO_COLOR": "1"}
+    """
+    The environment of every command, without colours. ``HOME`` and ``TMPDIR`` are missing:
+    each generation has its own. Only the downloads are shared, without which it takes twice as long.
+    """
+    cache = Path.home() / ".cache" / "laravel-installer"
+    return {
+        "COMPOSER_CACHE_DIR": str(cache / "composer"),
+        "npm_config_cache": str(cache / "npm"),
+        **{name: value for name, value in os.environ.items() if _PASSED_VARIABLE_RE.fullmatch(name)},
+        "TERM": "dumb",
+        "NO_COLOR": "1",
+    }
 
 
 # When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``
 # hands it to the thread that runs the commands.
 _deadline: ContextVar[float | None] = ContextVar("generation_deadline", default=None)
+# Set when nobody waits for the current generation any more.
+_abandoned: ContextVar[threading.Event | None] = ContextVar("generation_abandoned", default=None)
+
+
+class GenerationAbandoned(Exception):
+    """Nobody waits for the project any more."""
+
+
+def _check_generation(cmd: list[str], end: float) -> None:
+    """Raise when ``cmd`` has to stop: its time is up, the generation's is, or nobody waits for it."""
+    if (abandoned := _abandoned.get()) and abandoned.is_set():
+        raise GenerationAbandoned
+    now, deadline = time.monotonic(), _deadline.get()
+    if now >= end or (deadline is not None and now >= deadline):
+        raise subprocess.TimeoutExpired(cmd, 0)
 
 
 def _kill_tree(process: subprocess.Popen) -> None:
@@ -1102,18 +1122,19 @@ def _kill_tree(process: subprocess.Popen) -> None:
 
 def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: bool = True) -> None:
     """
-    Run a command for at most ``timeout`` seconds, or until the generation's deadline.
+    Run a command for at most ``timeout`` seconds, or until the generation has to stop.
 
-    Composer and npm start more processes, and all of them are killed when time is up.
+    Composer and npm start more processes, and all of them are killed when it stops early.
     They stay in the server's process group, so that Ctrl+C stops them too.
     """
-    deadline = _deadline.get()
-    remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired(cmd, 0)
+    end = time.monotonic() + timeout
+    _check_generation(cmd, end)
     process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL)
     try:
-        returncode = process.wait(timeout=remaining)
+        while (returncode := process.poll()) is None:
+            _check_generation(cmd, end)
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=0.5)
     except BaseException:
         _kill_tree(process)
         raise
@@ -1126,47 +1147,6 @@ def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: boo
 # ---------------------------------------------------------------------------
 
 
-def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
-    """
-    Re-packages the upstream Laravel source zip, generating an APP_KEY server-side
-    and rendering/injecting Docker scaffold files so the archive is ready to run with
-    ``docker compose up --build`` — no manual steps required.
-
-    Injected files:
-      - Dockerfile
-      - docker-compose.yml
-      - .env         ← pre-filled, includes a generated APP_KEY
-      - .env.docker  ← backup copy
-      - README.md
-    """
-    app_key = generate_app_key()
-    ctx = {
-        **context,
-        "app_key": app_key,
-        "app_slug": slugify_app_name(context["app_name"]),
-    }
-
-    output_buffer = io.BytesIO()
-
-    with zipfile.ZipFile(io.BytesIO(upstream_zip_bytes), "r") as upstream_zip:
-        with zipfile.ZipFile(output_buffer, "w", compression=zipfile.ZIP_DEFLATED) as out_zip:
-            for item in upstream_zip.infolist():
-                out_zip.writestr(item, upstream_zip.read(item.filename))
-
-            root = upstream_zip.namelist()[0].split("/")[0] + "/"
-
-            for template_path, dest_path in TEMPLATES:
-                rendered = _jinja_env.get_template(template_path).render(ctx)
-                out_zip.writestr(root + dest_path, rendered)
-
-            # Inject .env (ready to use — no cp step needed) alongside .env.docker
-            env_content = _jinja_env.get_template(".env.docker.j2").render(ctx)
-            out_zip.writestr(root + ".env", env_content)
-
-    output_buffer.seek(0)
-    return output_buffer
-
-
 async def build_inertia_project_zip(
     context: dict, templates: list[TemplateSpec]
 ) -> io.BytesIO:
@@ -1175,9 +1155,19 @@ async def build_inertia_project_zip(
     a Docker-ready zip. See ``_build_inertia_project_zip_sync`` for the full flow.
 
     Raises ``subprocess.TimeoutExpired`` when it takes longer than ``GENERATION_TIMEOUT``.
+    When cancelled, it ends once the running command is killed.
     """
     _deadline.set(time.monotonic() + GENERATION_TIMEOUT)
-    return await asyncio.to_thread(_build_inertia_project_zip_sync, context, templates)
+    abandoned = threading.Event()
+    _abandoned.set(abandoned)
+    build = asyncio.ensure_future(asyncio.to_thread(_build_inertia_project_zip_sync, context, templates))
+    try:
+        return await asyncio.shield(build)
+    except asyncio.CancelledError:
+        # A thread can't be cancelled, so tell it.
+        abandoned.set()
+        await asyncio.gather(build, return_exceptions=True)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1224,14 +1214,16 @@ def _build_inertia_project_zip_sync(
        and ``public/build/`` (Vite handles assets at runtime).
     """
     app_name = slugify_app_name(context["app_name"])
-    env = _build_env()
-
     package_ref = _starter_kit_ref(
         context["starter_kit"], context["auth_provider"], context["teams"]
     )
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         project_dir = Path(tmp_dir) / app_name
+        # Not a name that a project can have.
+        home = Path(tmp_dir) / ".home"
+        home.mkdir()
+        env = {**_build_env(), "HOME": str(home), "TMPDIR": str(home)}
 
         # ── 1. Create project (skip scripts so we control the full flow) ─────
         _run(

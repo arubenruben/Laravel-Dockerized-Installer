@@ -5,7 +5,7 @@ The generated ``.env`` gets ``APP_LOCALE`` and ``APP_FALLBACK_LOCALE`` set to it
 staging/production image has no ``.env``, so their Compose environment sets the same two
 variables as ``${APP_LOCALE:-<locale>}`` / ``${APP_FALLBACK_LOCALE:-<locale>}``: the
 generated locale wins over ``config/app.php``'s ``en`` default, and a deploy can still
-override it. ``/v1/release`` does not take the option and keeps Laravel's ``en``.
+override it.
 
 ``_run`` is replaced by a recorder (no Composer, PHP or npm needed). The tests that call
 ``docker compose config`` are skipped when the Compose plugin is not installed.
@@ -194,25 +194,6 @@ def test_readme_shows_the_locale_in_the_configuration_table(client, locale):
     assert f"| Locale | `{locale}` (`APP_LOCALE` and `APP_FALLBACK_LOCALE`;" in readme
     table = readme.split("## Project configuration")[1].split("\n## ")[0]
     assert table.count("| Locale |") == 1
-
-
-# ── /v1/release is unchanged ──────────────────────────────────────────────
-
-
-def test_the_shared_env_template_adds_no_locale_without_one_in_the_context():
-    # `.env.docker.j2` is shared with /v1/release, which passes no `locale`: nothing is
-    # added for it, so Laravel's own `en` default stays in charge.
-    template = installer_service._jinja_env.get_template(".env.docker.j2")
-    context = {"app_name": "demo", "app_port": "8000", "db": "sqlite"}
-
-    assert "LOCALE" not in template.render(context)
-    assert "APP_LOCALE=pt\n" in template.render({**context, "locale": "pt"})
-
-
-def test_v1_has_no_locale_parameter(client):
-    parameters = client.get("/openapi.json").json()["paths"]["/v1/release"]["get"]["parameters"]
-
-    assert "locale" not in {p["name"] for p in parameters}
 
 
 # ── Real `docker compose config` ─────────────────────────────────────────────

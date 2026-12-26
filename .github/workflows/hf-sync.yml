@@ -1,5 +1,8 @@
 name: Sync to Hugging Face Space
 
+# Actions are pinned to a commit, because a tag can be moved to other code: the sync gets a token
+# that can replace the Space. Update them, and `hf_version`, by hand.
+
 on:
   push:
     branches:
@@ -11,15 +14,20 @@ jobs:
   sync:
     name: Sync to HF Space
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
           lfs: true
 
-      - uses: huggingface/hub-sync@v0.4.0
+      - uses: huggingface/hub-sync@0a256d5f9129c1073dcd6ed93daf1a501cf98462 # v0.4.0
         with:
           github_repo_id: ${{ github.repository }}
           huggingface_repo_id: arubenruben/laravel-dockerized-installer
           hf_token: ${{ secrets.HF_TOKEN }}
           space_sdk: docker
+          # The command that uploads the files, from PyPI. Unset, it is the newest one.
+          hf_version: "2.8.0"

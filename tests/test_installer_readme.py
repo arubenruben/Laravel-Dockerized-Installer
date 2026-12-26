@@ -56,8 +56,8 @@ def _openapi_parameters(path: str) -> dict[str, dict]:
 V2 = _openapi_parameters("/v2/new-inertia")
 
 
-def test_v2_is_the_only_endpoint_that_generates_a_starter_kit():
-    assert [path for path in app.openapi()["paths"] if path.endswith("/new-inertia")] == ["/v2/new-inertia"]
+def test_there_is_one_way_to_generate_a_project():
+    assert set(app.openapi()["paths"]) == {"/v2/new-inertia", "/health"}
 
 
 def test_every_parameter_is_in_the_v2_section_and_nothing_else_is():
@@ -149,7 +149,7 @@ def test_the_project_structure_lists_every_router_module_and_template():
 def test_the_requirements_and_intro_cover_v2():
     requirements = README.split("## Requirements")[1].split("```")[0]
 
-    assert requirements.count("required on the API server for `/v2/new-inertia`") == 2
+    assert "PHP ≥ 8.4 + Composer" in requirements and "Node.js ≥ 22 + npm" in requirements
     assert "Both modes" not in README and "both\nendpoints" not in README
 
 

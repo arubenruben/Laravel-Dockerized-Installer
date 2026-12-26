@@ -21,8 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN php -r 'if (version_compare(PHP_VERSION, "8.4.29", "<")) { fwrite(STDERR, "PHP " . PHP_VERSION . " is older than 8.4.29\n"); exit(1); }'
 
 # ── Composer ────────────────────────────────────────────────────────────────
-RUN curl -sS https://getcomposer.org/installer \
-    | php -- --install-dir=/usr/local/bin --filename=composer
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 # ── Node.js ─────────────────────────────────────────────────────────────────
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -31,19 +30,22 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 # ── Python API ──────────────────────────────────────────────────────────────
-# The Space requires UID 1000, and the API needs no root rights anywhere else either.
-RUN useradd -m -u 1000 user && install -d -o user /app
-USER user
 WORKDIR /app
 
-COPY --chown=user pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock ./
 # `--locked` fails the build when uv.lock doesn't match pyproject.toml.
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
-    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 uv sync --locked --no-dev --compile-bytecode
+    UV_PYTHON_DOWNLOADS=never UV_NO_CACHE=1 uv sync --locked --no-dev --compile-bytecode \
+    && chmod -R go-w /app
 ENV PATH="/app/.venv/bin:$PATH"
 
-COPY --chown=user api/ api/
+COPY api/ api/
 WORKDIR /app/api
+
+# The Space requires UID 1000, and the API needs no root rights anywhere else either. It runs
+# the code of the packages in a project, so it can't write to its own code, which is root's.
+RUN useradd -m -u 1000 user
+USER user
 
 EXPOSE 8000
 
