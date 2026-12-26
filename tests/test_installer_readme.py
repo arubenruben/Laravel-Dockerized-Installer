@@ -32,10 +32,6 @@ def _v2_section() -> str:
     return body[: re.search(r"^## ", body, re.MULTILINE).start()]
 
 
-def _before_v2() -> str:
-    return README.split(f"\n{V2_HEADING}")[0]
-
-
 def _rows(text: str, first_header: str = "Parameter") -> dict[str, list[str]]:
     """Body rows of the tables whose first header cell is ``first_header``, keyed by the backticked name."""
     rows: dict[str, list[str]] = {}
@@ -57,29 +53,15 @@ def _openapi_parameters(path: str) -> dict[str, dict]:
     return {param["name"]: param for param in spec["paths"][path]["get"]["parameters"]}
 
 
-V1 = _openapi_parameters("/v1/new-inertia")
 V2 = _openapi_parameters("/v2/new-inertia")
-NEW = [name for name in V2 if name not in V1]
 
 
-def test_swagger_still_shows_the_parameters_this_file_expects():
-    # A guard for the other tests: if these change, the README needs a look.
-    assert V1.keys() <= V2.keys()
-    assert {"locale", "queue", "horizon", "worker_queues", "scheduler", "housekeeping", "telescope", "proxy_network", "max_upload_mb"} == set(NEW)
+def test_v2_is_the_only_endpoint_that_generates_a_starter_kit():
+    assert [path for path in app.openapi()["paths"] if path.endswith("/new-inertia")] == ["/v2/new-inertia"]
 
 
-def test_every_new_parameter_is_in_the_v2_section_and_nothing_else_is():
-    documented = _rows(_v2_section())
-
-    assert set(documented) == set(NEW)
-
-
-@pytest.mark.parametrize("name", V1)
-def test_the_parameters_shared_with_v1_are_documented_and_unchanged(name):
-    # The v2 section says they are accepted "with the same name, values and default".
-    assert name in _rows(_before_v2()), f"/v1/new-inertia tables do not document {name}"
-    shared = ("default", "enum", "type", "minimum", "maximum", "pattern")
-    assert {key: V1[name]["schema"].get(key) for key in shared} == {key: V2[name]["schema"].get(key) for key in shared}
+def test_every_parameter_is_in_the_v2_section_and_nothing_else_is():
+    assert set(_rows(_v2_section())) == set(V2)
 
 
 def _schema_options(schema: dict) -> dict:
@@ -90,7 +72,7 @@ def _schema_options(schema: dict) -> dict:
     return schema
 
 
-@pytest.mark.parametrize("name", NEW)
+@pytest.mark.parametrize("name", V2)
 def test_the_documented_type_and_default_match_swagger(name):
     _, type_cell, default_cell, description = _rows(_v2_section())[name]
     schema = _schema_options(V2[name]["schema"])
@@ -102,6 +84,8 @@ def test_the_documented_type_and_default_match_swagger(name):
 
     if "enum" in schema:
         assert type_cell == " | ".join(f"`{value}`" for value in schema["enum"])
+    elif schema["type"] == "array":
+        assert type_cell == f"`{schema['items']['type']}[]`"
     else:
         assert type_cell.startswith(f"`{schema['type']}`")
     if "minimum" in schema:
@@ -165,7 +149,7 @@ def test_the_project_structure_lists_every_router_module_and_template():
 def test_the_requirements_and_intro_cover_v2():
     requirements = README.split("## Requirements")[1].split("```")[0]
 
-    assert requirements.count("`/v1/new-inertia` and `/v2/new-inertia`") == 2
+    assert requirements.count("required on the API server for `/v2/new-inertia`") == 2
     assert "Both modes" not in README and "both\nendpoints" not in README
 
 

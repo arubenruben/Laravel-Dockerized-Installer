@@ -154,10 +154,9 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-@pytest.mark.parametrize("version", ["v1", "v2"])
-def test_generated_project_from_both_endpoints_lacks_the_middleware(client, version):
+def test_the_generated_project_lacks_the_middleware(client):
     response = client.get(
-        f"/{version}/new-inertia", params={"app_name": "demo", "db": "sqlite"}
+        "/v2/new-inertia", params={"app_name": "demo", "db": "sqlite"}
     )
     assert response.status_code == 200, response.text
 

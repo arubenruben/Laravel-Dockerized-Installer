@@ -109,7 +109,7 @@ def test_stage_and_prod_render_the_deploy_template_with_extra_context():
 
 
 def test_entries_without_extra_context_still_render(client):
-    # Two-element entries (everything else in the list, and the v1 flow) keep working.
+    # Two-element entries (everything else in the list) keep working.
     names = _get_project(client).namelist()
 
     assert any(name.endswith("/Dockerfile") for name in names)

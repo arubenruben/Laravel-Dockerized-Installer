@@ -63,8 +63,8 @@ def client(calls):
     return TestClient(app)
 
 
-def _get_project(client: TestClient, version: str = "v2", **params) -> zipfile.ZipFile:
-    response = client.get(f"/{version}/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
+def _get_project(client: TestClient, **params) -> zipfile.ZipFile:
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
     assert response.status_code == 200, response.text
     return zipfile.ZipFile(io.BytesIO(response.content))
 
@@ -410,14 +410,6 @@ def test_env_docker_backup_matches_env(client, queue):
     archive = _get_project(client, queue=queue)
 
     assert archive.read(ROOT + ".env") == archive.read(ROOT + ".env.docker")
-
-
-def test_v1_inertia_keeps_the_sync_queue(client):
-    """/v1 ships no worker, so jobs must keep running inline."""
-    env = _env_file(_get_project(client, version="v1"))
-
-    assert env["QUEUE_CONNECTION"] == "sync"
-    assert not any(key.startswith("REDIS_") for key in env)
 
 
 # ── Project generation ───────────────────────────────────────────────────────

@@ -1,8 +1,7 @@
 """
 The Docker settings are merged into the starter kit's ``.env`` instead of replacing it.
 
-``.env.docker.j2`` is a list of ``KEY=value`` overrides. The Inertia flows (``/v1`` and
-``/v2``) apply it with ``_merge_env``, so the kit's own keys and comments survive and
+``.env.docker.j2`` is a list of ``KEY=value`` overrides. The Inertia flow (``/v2/new-inertia``) apply it with ``_merge_env``, so the kit's own keys and comments survive and
 only the Docker values change; ``.env.docker`` (it holds the ``APP_KEY``) is added to the
 project's ``.gitignore``. ``/v1/release`` has no kit ``.env`` to merge into: it writes the
 list as it is, with the legacy key names its older Laravel versions read.
@@ -69,7 +68,6 @@ VITE_APP_NAME="${APP_NAME}"
 
 KIT_GITIGNORE = "/vendor\n/node_modules\n.env\n.env.backup\n.env.production\n"
 
-INERTIA_PATHS = ["/v1/new-inertia", "/v2/new-inertia"]
 
 
 @pytest.fixture
@@ -89,8 +87,8 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-def _get_inertia(client: TestClient, path: str, **params) -> zipfile.ZipFile:
-    response = client.get(path, params={"app_name": "demo", "db": "sqlite", **params})
+def _get_inertia(client: TestClient, **params) -> zipfile.ZipFile:
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
     assert response.status_code == 200, response.text
     return zipfile.ZipFile(io.BytesIO(response.content))
 
@@ -253,10 +251,9 @@ def test_gitignore_does_not_take_a_similar_name_for_the_entry(tmp_path):
 # ── The Inertia flows ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
 @pytest.mark.parametrize("name", [".env", ".env.docker"])
-def test_the_kit_settings_survive_with_the_docker_values_in_place(client, path, name):
-    text = _text(_get_inertia(client, path, db="postgres"), name)
+def test_the_kit_settings_survive_with_the_docker_values_in_place(client, name):
+    text = _text(_get_inertia(client, db="postgres"), name)
     dotenv = _dotenv(text)
 
     # Replaced in place, including the commented-out ones.
@@ -282,9 +279,8 @@ def test_the_kit_settings_survive_with_the_docker_values_in_place(client, path, 
         assert line in text.splitlines(), line
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_every_kit_line_is_kept_or_replaced_in_place(client, path):
-    lines = _text(_get_inertia(client, path, db="mysql"), ".env").splitlines()
+def test_every_kit_line_is_kept_or_replaced_in_place(client):
+    lines = _text(_get_inertia(client, db="mysql"), ".env").splitlines()
     kit_lines = KIT_ENV.splitlines()
 
     assert len(lines) == len(kit_lines)
@@ -294,36 +290,32 @@ def test_every_kit_line_is_kept_or_replaced_in_place(client, path):
         "APP_NAME", "APP_KEY", "APP_URL", "DB_CONNECTION", "DB_HOST", "DB_PORT", "DB_DATABASE",
         "DB_USERNAME", "DB_PASSWORD",
     }
-    # /v2 defaults to the kit's own `database` queue; /v1 has no queue option and uses `sync`.
-    assert changed == expected | ({"QUEUE_CONNECTION"} if path.startswith("/v1") else set())
+    # Not QUEUE_CONNECTION: the default is the kit's own `database` queue.
+    assert changed == expected
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_sqlite_points_at_the_container_path(client, path):
-    text = _text(_get_inertia(client, path), ".env")
+def test_sqlite_points_at_the_container_path(client):
+    text = _text(_get_inertia(client), ".env")
 
     assert "DB_CONNECTION=sqlite\n" in text
     assert "DB_DATABASE=/var/www/html/database/database.sqlite\n" in text
     assert text.count("DB_DATABASE=") == 1
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_env_and_env_docker_are_the_same_file(client, path):
-    archive = _get_inertia(client, path)
+def test_env_and_env_docker_are_the_same_file(client):
+    archive = _get_inertia(client)
 
     assert _text(archive, ".env") == _text(archive, ".env.docker")
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_each_key_is_set_once(client, path):
-    keys = [line.split("=")[0] for line in _text(_get_inertia(client, path), ".env").splitlines() if "=" in line and not line.startswith("#")]
+def test_each_key_is_set_once(client):
+    keys = [line.split("=")[0] for line in _text(_get_inertia(client), ".env").splitlines() if "=" in line and not line.startswith("#")]
 
     assert len(keys) == len(set(keys))
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_an_app_name_with_a_space_is_quoted(client, path):
-    text = _text(_get_inertia(client, path, app_name="Minha Região"), ".env")
+def test_an_app_name_with_a_space_is_quoted(client):
+    text = _text(_get_inertia(client, app_name="Minha Região"), ".env")
 
     assert 'APP_NAME="Minha Região"\n' in text
     assert [line for line in text.splitlines() if line.startswith("APP_NAME=")] == ['APP_NAME="Minha Região"']
@@ -331,48 +323,40 @@ def test_an_app_name_with_a_space_is_quoted(client, path):
     assert 'VITE_APP_NAME="${APP_NAME}"\n' in text
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_special_characters_in_the_app_name_are_escaped(client, path):
-    text = _text(_get_inertia(client, path, app_name='My "App" $HOME\nAPP_ENV=production'), ".env")
+def test_special_characters_in_the_app_name_are_escaped(client):
+    text = _text(_get_inertia(client, app_name='My "App" $HOME\nAPP_ENV=production'), ".env")
 
     assert 'APP_NAME="My \\"App\\" \\$HOME APP_ENV=production"\n' in text
     assert text.splitlines().count("APP_ENV=local") == 1
     assert "APP_ENV=production\n" not in text
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_env_docker_is_git_ignored_once(client, path):
-    gitignore = _text(_get_inertia(client, path), ".gitignore")
+def test_env_docker_is_git_ignored_once(client):
+    gitignore = _text(_get_inertia(client), ".gitignore")
 
-    # v2 projects also have example files for the env files of staging and production.
-    deploy = ".env.stage\n.env.prod\n" if path.startswith("/v2") else ""
-    assert gitignore == KIT_GITIGNORE + ".env.docker\n" + deploy
+    # The env files of staging and production have example files, and hold secrets.
+    assert gitignore == KIT_GITIGNORE + ".env.docker\n.env.stage\n.env.prod\n"
     assert gitignore.splitlines().count(".env.docker") == 1
 
 
-@pytest.mark.parametrize("path", INERTIA_PATHS)
-def test_there_are_no_legacy_keys(client, path):
+def test_there_are_no_legacy_keys(client):
     for name in (".env", ".env.docker"):
-        text = _text(_get_inertia(client, path), name)
+        text = _text(_get_inertia(client), name)
 
         assert "CACHE_DRIVER" not in text
         assert "BROADCAST_DRIVER" not in text
         assert "legacy" not in text.lower()
 
 
-def test_v1_inertia_keeps_the_sync_queue(client):
-    assert "QUEUE_CONNECTION=sync\n" in _text(_get_inertia(client, "/v1/new-inertia"), ".env")
-
-
 def test_v2_queue_follows_the_option(client):
     for queue in ("database", "sync"):
-        text = _text(_get_inertia(client, "/v2/new-inertia", queue=queue), ".env")
+        text = _text(_get_inertia(client, queue=queue), ".env")
 
         assert f"QUEUE_CONNECTION={queue}\n" in text
 
 
 def test_v2_queue_and_redis_are_merged_into_the_kit_settings(client):
-    text = _text(_get_inertia(client, "/v2/new-inertia", queue="redis"), ".env")
+    text = _text(_get_inertia(client, queue="redis"), ".env")
 
     assert "QUEUE_CONNECTION=redis\n" in text
     assert "REDIS_CLIENT=predis\nREDIS_HOST=redis\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n" in text
@@ -380,15 +364,9 @@ def test_v2_queue_and_redis_are_merged_into_the_kit_settings(client):
 
 
 def test_v2_locale_replaces_the_kits_locale_in_place(client):
-    text = _text(_get_inertia(client, "/v2/new-inertia", locale="pt_BR"), ".env")
+    text = _text(_get_inertia(client, locale="pt_BR"), ".env")
 
     assert "APP_LOCALE=pt_BR\nAPP_FALLBACK_LOCALE=pt_BR\nAPP_FAKER_LOCALE=en_US\n" in text
-
-
-def test_v1_inertia_keeps_the_kits_locale(client):
-    text = _text(_get_inertia(client, "/v1/new-inertia"), ".env")
-
-    assert "APP_LOCALE=en\nAPP_FALLBACK_LOCALE=en\n" in text
 
 
 # ── /v1/release ──────────────────────────────────────────────────────────────
