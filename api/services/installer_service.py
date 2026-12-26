@@ -1018,21 +1018,8 @@ def _gitignore(project_dir: Path, *names: str) -> None:
 
 
 def _build_env() -> dict[str, str]:
-    """Return an os.environ copy augmented with the Composer global bin dir."""
-    env = os.environ.copy()
-    env.update({"TERM": "dumb", "NO_COLOR": "1"})
-    try:
-        result = subprocess.run(
-            ["composer", "global", "config", "bin-dir", "--absolute"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.stdout.strip():
-            env["PATH"] = f"{result.stdout.strip()}:{env.get('PATH', '')}"
-    except Exception as exc:
-        logger.warning("Could not determine Composer global bin-dir: %s", exc)
-    return env
+    """The environment of every command: this one, without colours."""
+    return {**os.environ, "TERM": "dumb", "NO_COLOR": "1"}
 
 
 # When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``

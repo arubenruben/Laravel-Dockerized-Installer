@@ -233,8 +233,7 @@ services:
       retries: 5
 {% endif %}
 
-volumes:
-  vite_node_modules:
 {% if db != 'sqlite' %}
+volumes:
   db_data:
 {% endif %}

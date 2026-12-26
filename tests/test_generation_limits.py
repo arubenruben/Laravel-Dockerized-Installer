@@ -185,7 +185,8 @@ def test_only_the_space_has_an_hourly_limit_by_default():
     shown = subprocess.run([sys.executable, "-c", show], cwd=root / "api", env=env, capture_output=True, text=True)
 
     assert shown.stdout.split() == ["0", "2"], shown.stderr
-    assert "\nENV GENERATION_RATE_LIMIT=5\n" in (root / "Dockerfile").read_text()
+    api, space = (root / "Dockerfile").read_text().split("\nFROM api AS space\n")
+    assert "GENERATION_RATE_LIMIT" not in api and "\nENV GENERATION_RATE_LIMIT=5\n" in space
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "two", "1.5"])
