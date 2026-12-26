@@ -171,8 +171,8 @@ async def new_inertia(
             "so the request limit leaves room for the form fields around the file."
         ),
     ),
-    db: Literal["mysql", "postgres", "sqlite"] = Query(
-        default="mysql",
+    db: Literal["sqlite", "postgres", "mariadb", "mysql"] = Query(
+        default="sqlite",
         description="Database engine to configure in the Compose stacks and .env.",
     ),
     queue: Literal["database", "redis", "sync"] = Query(

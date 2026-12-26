@@ -94,7 +94,7 @@ A variable set in `docker-compose.yml` (`environment:`) wins over the same varia
 
 ### The database from your machine
 
-A database client on this machine connects to `127.0.0.1`, port {{ 3306 if db == 'mysql' else 5432 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 3307 if db == 'mysql' else 5433 }}` in `.env`, then `docker compose up -d`.
+A database client on this machine connects to `127.0.0.1`, port {{ 5432 if db == 'postgres' else 3306 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 5433 if db == 'postgres' else 3307 }}` in `.env`, then `docker compose up -d`.
 {%- endif %}
 
 ## Queue
@@ -240,6 +240,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 | `DB_ROOT_PASSWORD` | yes | — | Password of the MySQL `root` user |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
+{% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
@@ -289,7 +290,7 @@ docker compose -f docker-compose.prod.yml up -d --no-build
 
 `app` migrates the database on every start (`docker/prod.entrypoint.sh` {% if db != 'sqlite' %}waits until the database accepts connections, then {% endif %}runs `php artisan migrate --force` once, as `www-data`), so a deploy applies new migrations by itself{% if background %}, and `{{ background | join('` and `') }}` {{ 'start' if background | length > 1 else 'starts' }} once `app` is healthy{% endif %}.
 
-If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ 'MySQL' if db == 'mysql' else 'SQLite' }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
+If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ {'mysql': 'MySQL', 'mariadb': 'MariaDB', 'sqlite': 'SQLite'}[db] }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
 
 Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
 
@@ -437,6 +438,8 @@ Staging and production keep their state in named volumes, so `docker compose -f 
 | `sqlite_data` | `/var/www/html/database/data` | The SQLite database (`DB_DATABASE=/var/www/html/database/data/database.sqlite`){% if background %}. Shared by `app` and `{{ background | join('` and `') }}`; with one file per container the others would see an empty database{% endif %} |
 {% elif db == 'mysql' -%}
 | `db_data` | `/var/lib/mysql` | The MySQL data |
+{% elif db == 'mariadb' -%}
+| `db_data` | `/var/lib/mysql` | The MariaDB data |
 {% else -%}
 | `db_data` | `/var/lib/postgresql/data` | The PostgreSQL data |
 {% endif -%}
@@ -450,6 +453,8 @@ On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories,
 
 {% if db == 'mysql' -%}
 The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump`). MySQL only upgrades from one long-term support release to the next, without skipping any.
+{%- elif db == 'mariadb' -%}
+The stacks use MariaDB 12.3, a long-term support release. A newer image upgrades the data in `db_data` when it starts (`MARIADB_AUTO_UPGRADE`), and an older one may no longer read it afterwards, so make a dump first (`mariadb-dump`). Do not start a MySQL image on a MariaDB volume, or the other way round: move the data with a dump.
 {%- else -%}
 The stacks use PostgreSQL 16, which reads only data written by PostgreSQL 16. For another major version, make a dump (`pg_dumpall`), start the new image on an empty volume and restore it, or use `pg_upgrade`.
 
@@ -486,6 +491,8 @@ Every service in the staging and production stacks has CPU and memory **limits**
 | `db` (MySQL) | `DB_` | `1.0` | `1G` | `0.25` | `512M` |
 {% elif db == 'postgres' -%}
 | `db` (PostgreSQL) | `DB_` | `1.0` | `512M` | `0.25` | `256M` |
+{% elif db == 'mariadb' -%}
+| `db` (MariaDB) | `DB_` | `1.0` | `512M` | `0.25` | `256M` |
 {% endif -%}
 {% if queue == 'redis' -%}
 | `redis` | `REDIS_` | `0.5` | `256M` | `0.1` | `128M` |
@@ -542,5 +549,6 @@ The services of each stack, as the Compose files define them:
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
 {% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
+{% elif db == 'mariadb' %}| db | mariadb:12.3 | host port 3306, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |
 {% endif %}

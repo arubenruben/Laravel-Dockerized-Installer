@@ -22,7 +22,7 @@ from main import app
 from services import installer_service
 
 ROOT = "demo/"
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 ALL_STACKS = ["docker-compose.yml", *STACKS]
 

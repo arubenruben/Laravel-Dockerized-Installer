@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient
 from main import app
 from services import installer_service
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["sync", "database", "redis"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 ALL_STACKS = ["docker-compose.yml", *STACKS]
