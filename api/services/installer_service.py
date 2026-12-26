@@ -631,27 +631,34 @@ def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, ho
     Schedule the pruning of tables that grow forever, and write the retention periods it uses.
 
     Appends to ``routes/console.php``, which the ``scheduler`` service runs, and creates
-    ``config/retention.php`` when a task needs it. Does nothing if tasks are already scheduled.
+    ``config/retention.php`` when a task needs it. What the kit schedules itself stays (the teams
+    kits delete expired invitations), and a command that is already scheduled is not added again.
     """
     console_php = project_dir / "routes" / "console.php"
     if not console_php.is_file():
         return
     original = console_php.read_text()
-    if "Schedule::" in original:
-        return
 
-    tasks = ["Schedule::command('model:prune')->daily()->withoutOverlapping();"]
+    def missing(command: str) -> bool:
+        return f"'{command}'" not in original
+
+    tasks = []
+    if missing("model:prune"):
+        tasks.append("Schedule::command('model:prune')->daily()->withoutOverlapping();")
     retention = []
+    imports = ["use Illuminate\\Support\\Facades\\Schedule;\n"]
     if queue != "sync":
         hours = "['--hours' => config()->integer('retention.failed_jobs_days') * 24]"
         tasks += [
             f"Schedule::command('queue:{command}', {hours})->daily()->withoutOverlapping();"
             for command in ("prune-failed", "prune-batches")
+            if missing(f"queue:{command}")
         ]
         retention.append("'failed_jobs_days' => (int) env('FAILED_JOBS_RETENTION_DAYS', 30),")
-    if horizon:
+    if horizon and missing("horizon:snapshot"):
         tasks.append("Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping();")
-    if telescope:
+    if telescope and missing("telescope:prune"):
+        imports.append("use Laravel\\Telescope\\Console\\PruneCommand;\n")
         tasks.append(
             "\n// Telescope is a require-dev package: its command does not exist in production.\n"
             "if (class_exists(PruneCommand::class)) {\n"
@@ -661,10 +668,11 @@ def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, ho
         )
         retention.append("'telescope_hours' => (int) env('TELESCOPE_PRUNE_HOURS', 48),")
 
-    imports = "use Illuminate\\Support\\Facades\\Schedule;\n"
-    if telescope:
-        imports += "use Laravel\\Telescope\\Console\\PruneCommand;\n"
-    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + imports, original, count=1)
+    if not tasks:
+        return
+
+    new_imports = "".join(line for line in imports if line not in original)
+    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + new_imports, original, count=1)
     if not count:
         raise RuntimeError("Could not find a `use` statement in routes/console.php to extend.")
     console_php.write_text(

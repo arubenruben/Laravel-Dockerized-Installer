@@ -443,15 +443,17 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
 
 
 @pytest.mark.parametrize(
-    ("queue", "sentence"),
+    ("queue", "scheduler", "sentence"),
     [
-        ("sync", "run `docker compose restart app`: the running server keeps the values it started with."),
-        ("redis", "run `docker compose restart app worker`: the running server and worker keep the values they started with."),
+        ("sync", "false", "run `docker compose restart app`: the running server keeps the values it started with."),
+        ("sync", "true", "run `docker compose restart app scheduler`: the running containers keep the values they started with."),
+        ("redis", "false", "run `docker compose restart app worker`: the running containers keep the values they started with."),
+        ("redis", "true", "run `docker compose restart app worker scheduler`: the running containers keep the values they started with."),
     ],
 )
-def test_readme_says_a_changed_env_value_needs_a_restart(client, queue, sentence):
-    """`artisan serve --no-reload` and the worker don't see a changed `.env` value until they restart."""
-    readme = _text(_get_project(client, queue=queue), "README.md")
+def test_readme_says_a_changed_env_value_needs_a_restart(client, queue, scheduler, sentence):
+    """`artisan serve --no-reload`, the worker and the scheduler don't see a changed `.env` value until they restart."""
+    readme = _text(_get_project(client, queue=queue, scheduler=scheduler), "README.md")
 
     assert f"After changing any other variable in `.env`, {sentence}" in readme
 

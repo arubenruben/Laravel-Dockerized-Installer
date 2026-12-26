@@ -87,7 +87,7 @@ docker compose exec worker php artisan horizon:terminate
 
 ### Environment variables in development
 
-A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. After changing any other variable in `.env`, run `docker compose restart app{% if queue != 'sync' %} worker{% endif %}`: {% if queue != 'sync' %}the running server and worker keep the values they{% else %}the running server keeps the values it{% endif %} started with.
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %}{% if scheduler %}, scheduled tasks{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. After changing any other variable in `.env`, run `docker compose restart app{% for service in background %} {{ service }}{% endfor %}`: {% if background %}the running containers keep the values they{% else %}the running server keeps the values it{% endif %} started with.
 
 ## Queue
 {% if queue == 'sync' %}

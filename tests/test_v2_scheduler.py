@@ -28,6 +28,20 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 """
 
+# The same file in the ``teams`` variants, which schedule a task of their own.
+TEAMS_CONSOLE_PHP = """<?php
+
+use App\\Models\\TeamInvitation;
+use Illuminate\\Support\\Facades\\Schedule;
+
+Schedule::call(function () {
+    TeamInvitation::query()
+        ->whereNotNull('expires_at')
+        ->where('expires_at', '<', now())
+        ->delete();
+})->daily()->description('Delete expired team invitations');
+"""
+
 
 @pytest.fixture
 def client(monkeypatch):
@@ -147,15 +161,30 @@ def test_the_retention_periods_come_from_the_environment(client):
     assert "config/retention.php" not in _files(client, queue="sync")
 
 
-def test_an_existing_schedule_is_left_alone(tmp_path):
-    (tmp_path / "routes").mkdir()
-    console = tmp_path / "routes" / "console.php"
-    console.write_text(CONSOLE_PHP + "\nSchedule::command('report:send')->daily();\n")
-    before = console.read_text()
+def _schedule(tmp_path, console: str) -> str:
+    (tmp_path / "routes").mkdir(exist_ok=True)
+    (tmp_path / "routes" / "console.php").write_text(console)
+    installer_service._schedule_housekeeping(tmp_path, queue="redis", telescope=True, horizon=True)
+    return (tmp_path / "routes" / "console.php").read_text()
 
-    installer_service._schedule_housekeeping(tmp_path, queue="database", telescope=False, horizon=False)
 
-    assert console.read_text() == before
+def test_the_schedule_of_the_teams_kits_is_kept_and_extended(tmp_path):
+    console = _schedule(tmp_path, TEAMS_CONSOLE_PHP)
+
+    assert TEAMS_CONSOLE_PHP.split("\n\n", 2)[2].rstrip("\n") in console
+    assert installer_service.re.findall(r"Schedule::command\('([\w:-]+)'", console) == [
+        "model:prune", "queue:prune-failed", "queue:prune-batches", "horizon:snapshot", "telescope:prune",
+    ]
+    # Importing a class twice is a fatal error in PHP.
+    assert console.count("use Illuminate\\Support\\Facades\\Schedule;") == 1
+    assert "use Laravel\\Telescope\\Console\\PruneCommand;" in console
+    assert (tmp_path / "config" / "retention.php").is_file()
+
+
+def test_a_command_that_is_already_scheduled_is_not_added_again(tmp_path):
+    once = _schedule(tmp_path, CONSOLE_PHP)
+
+    assert _schedule(tmp_path, once) == once
 
 
 @pytest.mark.parametrize("queue, listed", [("sync", False), ("database", True)])
