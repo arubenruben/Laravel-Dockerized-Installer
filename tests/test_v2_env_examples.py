@@ -17,8 +17,8 @@ DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 EXAMPLES = {stack: f".env.{stack.split('.')[1]}.example" for stack in DEPLOY_STACKS}
 SECRETS = {"APP_KEY", "DB_PASSWORD", "REDIS_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD", "APP_PREVIOUS_KEYS"}
 PROJECTS = [
-    {"db": "mysql", "queue": "redis", "horizon": "true", "ci_provider": "github"},
-    {"db": "postgres", "queue": "database", "ci_provider": "gitlab", "locale": "pt"},
+    {"db": "mysql", "queue": "redis", "horizon": "true"},
+    {"db": "postgres", "queue": "database", "locale": "pt"},
     {"db": "postgres", "queue": "redis", "app_name": "It's \"my\" app"},
     {"db": "sqlite", "queue": "sync", "scheduler": "false", "proxy_network": "proxy-net"},
 ]
@@ -112,11 +112,25 @@ def test_compose_names_each_required_variable_that_is_missing(client, tmp_path, 
     files = _files(client, **PROJECTS[0])
     (tmp_path / stack).write_text(files[stack])
     required = set(re.findall(r"^([A-Z][A-Z0-9_]*)=$", files[EXAMPLES[stack]], re.M))
-    assert "IMAGE_TAG" in required
+    assert "APP_KEY" in required
 
     for missing in required:
         result = _config(tmp_path, stack, "".join(f"{name}=x\n" for name in required if name != missing))
         assert result.returncode != 0 and missing in result.stderr, missing
+
+
+@needs_docker
+@deploy_stack
+def test_an_image_from_a_registry_is_used_by_every_service_that_runs_the_app(client, tmp_path, stack):
+    files = _files(client, queue="database")
+    (tmp_path / stack).write_text(files[stack])
+    filled = re.sub(r"^([A-Z][A-Z0-9_]*)=$", r"\1=x", files[EXAMPLES[stack]], flags=re.M)
+
+    result = _config(tmp_path, stack, f"{filled}\nAPP_IMAGE=registry.example.com/team/demo\nIMAGE_TAG=1a2b3c4\n")
+    assert result.returncode == 0, result.stderr
+    services = yaml.safe_load(result.stdout)["services"]
+    for name in ("app", "worker", "scheduler"):
+        assert services[name]["image"] == "registry.example.com/team/demo:1a2b3c4", name
 
 
 def test_the_filled_in_files_are_git_ignored_and_the_readme_says_so(client):

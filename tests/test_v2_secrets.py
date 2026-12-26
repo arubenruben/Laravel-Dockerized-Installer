@@ -101,14 +101,14 @@ def test_the_readme_separates_the_secrets_from_the_settings(client, params, secr
     assert "`env_file: stack.env`" in section and "`APP_PREVIOUS_KEYS`" in section
 
 
-@pytest.mark.parametrize("ci_provider, can_paste", [("none", False), ("github", True), ("gitlab", True)])
-def test_the_readme_says_how_portainer_takes_the_file_and_the_values(client, ci_provider, can_paste):
-    files = _files(client, ci_provider=ci_provider)
+def test_the_readme_says_how_portainer_takes_the_file_and_the_values(client):
+    files = _files(client)
     section = files["README.md"].split("\n### Deploying with Portainer\n")[1].split("\n### ")[0]
 
     # A pasted file comes without the Dockerfile that `build` needs.
-    assert ("build" not in yaml.safe_load(files["docker-compose.prod.yml"])["services"]["app"]) == can_paste
-    assert ("(or paste the file)" in section) == can_paste
+    assert yaml.safe_load(files["docker-compose.prod.yml"])["services"]["app"]["build"] == "."
+    assert "once `build: .` is removed from `app`" in section
+    assert "`APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry" in section
     assert "`'pa$ss'`" in section  # unquoted, Portainer hands `pa` to the containers
 
 

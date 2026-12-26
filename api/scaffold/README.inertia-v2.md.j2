@@ -42,9 +42,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
-{% if ci_provider == 'github' %}| `.github/workflows/docker-publish.yml` | GitHub Actions workflow: builds the `Dockerfile` and pushes the image to `ghcr.io/<owner>/<repo>` (tags: [CI pipeline](#ci-pipeline)) |
-{% elif ci_provider == 'gitlab' %}| `.gitlab-ci.yml` | GitLab CI pipeline: builds the `Dockerfile` with Docker-in-Docker and pushes the image to the project's Container Registry (tags: [CI pipeline](#ci-pipeline)) |
-{% endif %}
+
 ## Project configuration
 
 | Option | Value |
@@ -60,7 +58,6 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | Locale | `{{ locale }}` (`APP_LOCALE` and `APP_FALLBACK_LOCALE`; set either at deploy time to override it in staging and production) |
 | Max upload size | {{ max_upload_mb }} MB (request body limit {{ post_max_mb }} MB) |
 {% if proxy_network %}| Proxy network | `{{ proxy_network }}` (external; staging/production `app` joins it and publishes no host port) |
-{% endif %}{% if ci_provider != 'none' %}| CI pipeline | {{ 'GitHub Actions' if ci_provider == 'github' else 'GitLab CI' }} (builds and pushes the image; see [CI pipeline](#ci-pipeline)) |
 {% endif %}{% if install_boost %}| Laravel Boost | yes |
 {% endif %}{% if telescope %}| Laravel Telescope | yes (dev only) |
 {% endif %}
@@ -204,7 +201,7 @@ The MCP server it registers is started by the agent with `php artisan boost:mcp`
 
 ## Staging and production
 
-`docker-compose.stage.yml` and `docker-compose.prod.yml` are two Compose projects (`{{ app_slug }}-stage` and `{{ app_slug }}-prod`) with their own containers and volumes, so both can run from the same checkout, even on the same host, without replacing each other. They run the image built from the `Dockerfile` (php-fpm + nginx, assets pre-built), with no source mount and no Vite service. Topics with their own sections: [Queue](#queue),{% if scheduler %} [Scheduled tasks](#scheduled-tasks),{% endif %} [Reverse proxy and TLS](#reverse-proxy-and-tls), [Storage and persistent data](#storage-and-persistent-data), [Resource limits](#resource-limits){% if ci_provider != 'none' %}, [CI pipeline](#ci-pipeline){% endif %}.
+`docker-compose.stage.yml` and `docker-compose.prod.yml` are two Compose projects (`{{ app_slug }}-stage` and `{{ app_slug }}-prod`) with their own containers and volumes, so both can run from the same checkout, even on the same host, without replacing each other. They run the image built from the `Dockerfile` (php-fpm + nginx, assets pre-built), with no source mount and no Vite service. Topics with their own sections: [Queue](#queue),{% if scheduler %} [Scheduled tasks](#scheduled-tasks),{% endif %} [Reverse proxy and TLS](#reverse-proxy-and-tls), [Storage and persistent data](#storage-and-persistent-data), [Resource limits](#resource-limits).
 
 ### Configuration
 
@@ -222,7 +219,7 @@ cp .env.prod.example .env.prod
 # print the resolved Compose file, to check which values Compose picked up
 docker compose --env-file .env.prod -f docker-compose.prod.yml config
 
-docker compose --env-file .env.prod -f docker-compose.prod.yml up -d{% if ci_provider == 'none' %} --build{% endif %}
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 ```
 
 Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `down` included, so pass the same `--env-file` to all of them (or export the variables); without it they stop at the first required variable that is missing. `config` also prints your secrets, so do not paste its output anywhere. In an env file a `$` in a value starts a placeholder: single-quote the value (`MAIL_PASSWORD='pa$ss'`) or write `$$`.
@@ -248,10 +245,8 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` | production | staging: `127.0.0.1`, `2525`, none, none, `hello@example.com` | The mail server, the account there and the sender; see [Email](#email) |
 | `MAIL_MAILER` | no | `smtp` (production), `log` (staging) | How the app sends email |
 | `MAIL_SCHEME`, `MAIL_FROM_NAME` | no | chosen by the port, the app's name | See [Email](#email) |
-{% if ci_provider == 'none' %}| `APP_IMAGE`, `IMAGE_TAG` | no | `{{ app_slug }}`, `latest` | Repository and tag of the image the stack runs; see [Deploying](#deploying) |
-{% else %}| `IMAGE_TAG` | yes | — | Tag of the image the stack runs, such as `{{ 'sha-1a2b3c4' if ci_provider == 'github' else '1a2b3c4d' }}`; see [Deploying](#deploying) |
-| `APP_IMAGE` | no | `{{ app_slug }}` | Repository of the image: the one that CI pushes to |
-{% endif %}{% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
+| `APP_IMAGE`, `IMAGE_TAG` | no | `{{ app_slug }}`, `latest` | Repository and tag of the image the stack runs; see [Deploying](#deploying) |
+{% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
 {% endif %}{% if queue != 'sync' %}| `WORKER_STOP_GRACE_PERIOD` | no | `90s` | How long a deploy waits for the running job to finish; see [Queue](#queue) |
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
 {% endif %}{% if housekeeping and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
@@ -269,32 +264,31 @@ Staging writes emails to the log instead, at level `debug`: read them with `dock
 
 ### Deploying
 
-{% if ci_provider == 'none' %}Two ways to deploy{% else %}Deploy an image that CI pushed{% endif %} (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
+Two ways to deploy (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
 
 ```bash
-{% if ci_provider == 'none' %}# build the image on the host
+# build the image on the host
 docker compose -f docker-compose.prod.yml up -d --build
 
-# or use an image pushed by CI
-{% endif %}export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
+# or use an image that you pushed to a registry
+export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --no-build
 ```
 
-{% if ci_provider == 'none' %}The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.{% else %}`IMAGE_TAG` has no default, so `docker compose` stops when it is missing: what runs is always a choice, and the same tag gives the same code on every host. Use the tag of one commit (`{{ 'sha-<short sha>' if ci_provider == 'github' else '<short sha>' }}`), not one that moves to a newer image, such as `latest`, `stable` or a branch name. Keep `APP_IMAGE` and `IMAGE_TAG` set (exported, or in the env file) for every command.{% endif %}
-{%- if background %} `app` is the only service that {{ 'builds or pulls' if ci_provider == 'none' else 'pulls' }} the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`){{ ', so only one build ever runs' if ci_provider == 'none' }}.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
-{%- if ci_provider != 'none' %} The generated pipeline pushes such images; its tags are listed under [CI pipeline](#ci-pipeline).{% else %} Regenerate the project with `ci_provider=github` or `ci_provider=gitlab` to get a pipeline that builds and pushes the image.{% endif %}
+The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.
+{%- if background %} `app` is the only service that builds or pulls the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`), so only one build ever runs.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
 
-{% if ci_provider != 'none' %}These stacks never build the image. Compose would do so whenever it cannot find the tag, and run the code on the host under the name of another commit; here a mistyped tag or a missing `APP_IMAGE` stops the deploy with an error. To try an image that CI did not build, build it yourself with `docker build -t {{ app_slug }}:local .` and deploy it with `IMAGE_TAG=local` and without `APP_IMAGE` or `pull`.
+For images from a registry, give each one its own tag, such as the commit, rather than `latest`, and keep `--no-build`. Without it Compose builds a tag that it cannot find, and runs the code on the host under that tag's name. If you never build on the host, remove `build: .` from `app` in the deploy files: a wrong tag then always stops the deploy with an error.
 
-{% endif %}{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
+{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
 
 ### Deploying with Portainer
 
-Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path{% if ci_provider != 'none' %} (or paste the file){% else %} (pasting the file does not work: the stack builds the image from the repository){% endif %}, and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
+Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path (pasting the file only works once `build: .` is removed from `app` and the image comes from a registry), and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
 
 - **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
-- **Settings:** `APP_URL`{% if ci_provider != 'none' %}, `IMAGE_TAG`, `APP_IMAGE`{% endif %}, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, and any optional variable you want to change.
+- **Settings:** `APP_URL`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, `APP_IMAGE` and `IMAGE_TAG` if the image comes from a registry, and any other optional variable you want to change.
 
 Never add:
 
@@ -324,53 +318,13 @@ Nothing else runs for you: seeding, creating the first admin user and similar on
 docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data app php artisan <command>
 ```
 
-Output such as a generated password appears only in your terminal, and nothing in the entrypoint{% if ci_provider != 'none' %} or the pipeline{% endif %} runs these commands, so it never lands in a persisted deploy log.
+Output such as a generated password appears only in your terminal, and nothing in the entrypoint runs these commands, so it never lands in a persisted deploy log.
 
 ### Frontend variables (`VITE_*`)
 
 The JavaScript bundle is built while the image is built, not when the container starts, so every `VITE_*` value is compiled into it at that moment. The `Dockerfile` builds from a throwaway copy of `.env.example` (`.env` is not in the build context), and those are the values the bundle gets: setting a `VITE_*` variable at deploy time, in the shell, the env file or the Compose file, changes nothing. The same goes for a variable that refers to another one, such as `VITE_APP_NAME="${APP_NAME}"` in the starter kits' `.env.example`: it takes the `APP_NAME` of that file, not the one you deploy with. To change a value, edit `.env.example` and rebuild the image. The bundle is public, so never put a secret in a `VITE_*` variable.
 
-{% if ci_provider == 'github' %}
-## CI pipeline
 
-`.github/workflows/docker-publish.yml` builds the production `Dockerfile` and publishes the image to the GitHub Container Registry as `ghcr.io/<owner>/<repo>` (lowercase). A push publishes it; a pull request only builds it, to check that the image still builds.
-
-| Trigger | Tags pushed |
-|---|---|
-| Push to `main`, `master` or `develop` | `sha-<short sha>`, the branch name (slashes become `-`), and `latest` on the repository's default branch |
-| Push of a `v*.*.*` tag | `sha-<short sha>`, `stable`, and the version: `v1.2.3` is also tagged `1.2.3`, `1.2` and `1` |
-| Pull request into one of those branches | none (build only) |
-
-Deploy a pushed tag with the stack of your choice (`docker-compose.stage.yml` works the same way):
-
-```bash
-export APP_IMAGE=ghcr.io/<owner>/<repo> IMAGE_TAG=<tag>
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --no-build
-```
-
-If the package is private, run `docker login ghcr.io` on the deploy host first, with a token that has `read:packages`.
-{% elif ci_provider == 'gitlab' %}
-## CI pipeline
-
-`.gitlab-ci.yml` builds the production `Dockerfile` with Docker-in-Docker (`docker:27-cli` and a `docker:27-dind` service, so the runner must allow privileged containers) and pushes the image to the project's Container Registry, `$CI_REGISTRY_IMAGE` (`<registry>/<group>/<project>`). Every branch and tag pipeline publishes it.
-
-| Pipeline | Tags pushed |
-|---|---|
-| Default branch | `<short sha>` and `latest` |
-| Any other branch | `<short sha>` and the branch slug (`CI_COMMIT_REF_SLUG`) |
-| Git tag | `<short sha>`, the tag name (`v1.2.3`) and `stable` |
-
-Deploy a pushed tag with the stack of your choice (`docker-compose.stage.yml` works the same way):
-
-```bash
-export APP_IMAGE=<registry>/<group>/<project> IMAGE_TAG=<tag>
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --no-build
-```
-
-If the project is private, run `docker login <registry>` on the deploy host first, with a deploy token that has `read_registry`.
-{% endif %}
 ## Reverse proxy and TLS
 {% if proxy_network %}
 The stacks serve plain HTTP and do not terminate TLS: a TLS-terminating reverse proxy (Traefik, Caddy, nginx-proxy, …) sits in front of them. This project was generated with `proxy_network={{ proxy_network }}`, so in both stacks `app` publishes no host port and joins the external Docker network `{{ proxy_network }}` instead, under a per-environment alias. Every other service stays on the stack's own network, out of the proxy's reach.
@@ -437,14 +391,15 @@ Switching them on or off needs no new image: set the variable in `.env` and run 
 PHP and the operating system are part of the image, so a security update reaches staging or production only when the image is rebuilt **and** redeployed: an image built before a fix stays vulnerable until it is replaced.
 
 1. This project uses PHP {{ php_version }}, {% if php_version.count('.') == 2 %}a pinned release. To move to a newer one, change the version in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service in `docker-compose.yml`{% else %}a branch whose tag follows its latest release. Pin a patch release instead (`FROM` in the `Dockerfile`, `image` of the `vite` service in `docker-compose.yml`) to control when it changes{% endif %}.
-{% if ci_provider == 'none' %}2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
+2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
 
    ```bash
    docker compose -f docker-compose.prod.yml build --pull
    docker compose -f docker-compose.prod.yml up -d
    ```
-{% else %}2. Push a commit, and deploy the new tag once CI has built it (see [Deploying](#deploying)). CI starts from the current base image. Do not rebuild on the deploy host: the same tag would then stand for two different images.
-{% endif %}
+
+   If the image comes from a registry, run `docker build --pull` where you build it, push it under a new tag and deploy that tag.
+
 3. Check the version the containers run:
 
    ```bash

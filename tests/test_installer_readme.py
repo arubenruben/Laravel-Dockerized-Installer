@@ -65,7 +65,7 @@ NEW = [name for name in V2 if name not in V1]
 def test_swagger_still_shows_the_parameters_this_file_expects():
     # A guard for the other tests: if these change, the README needs a look.
     assert V1.keys() <= V2.keys()
-    assert {"locale", "queue", "horizon", "worker_queues", "scheduler", "housekeeping", "telescope", "proxy_network", "max_upload_mb", "ci_provider"} == set(NEW)
+    assert {"locale", "queue", "horizon", "worker_queues", "scheduler", "housekeeping", "telescope", "proxy_network", "max_upload_mb"} == set(NEW)
 
 
 def test_every_new_parameter_is_in_the_v2_section_and_nothing_else_is():
@@ -125,16 +125,13 @@ def _archive_layout() -> str:
 
 def test_the_archive_layout_lists_every_generated_file():
     generated = [dest for _, dest, *_ in installer_service.INERTIA_SERVER_TEMPLATES_V2]
-    generated += [dest for _, dest in installer_service.CI_TEMPLATES.values()]
     generated += [".env", ".env.docker"]
     layout = _archive_layout()
 
     for dest in generated:
         assert Path(dest).name in layout, dest
-    # Nested paths sit under their folders, and the optional files say when they exist.
+    # Nested paths sit under their folders.
     assert "docker/" in layout and "php/app.ini" in layout
-    for provider, (_, dest) in installer_service.CI_TEMPLATES.items():
-        assert f"{dest}" in layout and f"ci_provider={provider}" in layout
 
 
 def test_the_slug_rule_and_the_quick_start_match_the_generator():

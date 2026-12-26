@@ -71,14 +71,6 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
     ("README.inertia-v2.md.j2", "README.md"),
 ]
 
-# The image build-and-push pipeline for each ``ci_provider`` other than ``none``:
-# (template file, destination path). The selected one is rendered alongside the
-# project's templates; ``none`` adds no file.
-CI_TEMPLATES: dict[str, tuple[str, str]] = {
-    "github": ("github-docker-publish.yml.j2", ".github/workflows/docker-publish.yml"),
-    "gitlab": ("gitlab-ci.yml.j2", ".gitlab-ci.yml"),
-}
-
 # Composer package for each Inertia starter kit.
 _STARTER_KIT_PACKAGES: dict[str, str] = {
     "react": "laravel/react-starter-kit",
@@ -1150,8 +1142,7 @@ def _build_inertia_project_zip_sync(
        sculpts the project according to the requested auth features (default: none).
        For Pest, the remaining PHPUnit tests are then converted with
        ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
-    6. Read the generated APP_KEY; render and write Docker scaffold files, plus
-       the ``ci_provider`` pipeline (``CI_TEMPLATES``) when one is selected.
+    6. Read the generated APP_KEY; render and write Docker scaffold files.
     7. Merge the Docker settings (DB → Docker service hostnames, Redis, etc.) into
        the starter kit's ``.env``, write the result as ``.env`` and ``.env.docker``,
        and git-ignore ``.env.docker`` (it holds the ``APP_KEY``).
@@ -1414,9 +1405,7 @@ def _build_inertia_project_zip_sync(
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
         ctx = {**context, "app_key": app_key, "app_slug": app_name}
-        ci_template = CI_TEMPLATES.get(context.get("ci_provider", "none"))
-        to_render = [*templates, ci_template] if ci_template else templates
-        for template_path, dest_path, *extra in to_render:
+        for template_path, dest_path, *extra in templates:
             rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1430,7 +1419,7 @@ def _build_inertia_project_zip_sync(
         env_docker = _merge_env(kit_env, overrides)
         (project_dir / ".env.docker").write_text(env_docker)
         (project_dir / ".env").write_text(env_docker)  # ready for docker compose
-        examples = [spec[1] for spec in to_render if spec[1].startswith(".env.") and spec[1].endswith(".example")]
+        examples = [spec[1] for spec in templates if spec[1].startswith(".env.") and spec[1].endswith(".example")]
         _gitignore(project_dir, ".env.docker", *(name.removesuffix(".example") for name in examples))
 
         # ── 8. Zip the project ────────────────────────────────────────────────
