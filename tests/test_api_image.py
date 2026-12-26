@@ -69,3 +69,16 @@ def test_the_container_of_the_api_has_no_privileges():
     assert service["cap_drop"] == ["ALL"] and "cap_add" not in service
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert service["mem_limit"] and service["healthcheck"]
+
+
+@pytest.mark.parametrize("path", sorted((REPO / ".github/workflows").glob("*.yml")), ids=lambda path: path.name)
+def test_a_workflow_runs_fixed_versions_with_few_rights(path):
+    text = path.read_text()
+
+    # A tag can be moved to other code; a commit can't.
+    actions = re.findall(r"uses: (.+)", text)
+    assert actions and all(re.fullmatch(r"\S+@[0-9a-f]{40} # v[\d.]+", action) for action in actions), actions
+    for job in yaml.safe_load(text)["jobs"].values():
+        assert job["permissions"]["contents"] == "read"
+        checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        assert checkout["with"]["persist-credentials"] is False
