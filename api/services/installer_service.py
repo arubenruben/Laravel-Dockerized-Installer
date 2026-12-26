@@ -372,6 +372,223 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
         config.write_text(_TRUSTED_PROXY_CONFIG)
 
 
+_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response, if SECURITY_HEADERS=true. Prepended, so the ones that other
+        // middleware sends (maintenance mode, for example) get them too.
+        $middleware->prepend(SecurityHeaders::class);
+
+"""
+
+_SECURITY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Security Headers
+    |--------------------------------------------------------------------------
+    |
+    | Whether App\\Http\\Middleware\\SecurityHeaders adds its headers to every
+    | response. Off unless SECURITY_HEADERS=true. Leave it off when something in
+    | front of the app, such as the reverse proxy, already sends them.
+    |
+    */
+
+    'headers' => (bool) env('SECURITY_HEADERS', false),
+
+];
+"""
+
+_SECURITY_HEADERS_MIDDLEWARE = r"""<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+/**
+ * Adds security headers to every response when SECURITY_HEADERS=true.
+ *
+ * A header that the response already has is never replaced, so a single route
+ * can choose its own value.
+ *
+ * There is no script or style policy (CSP) on purpose: it has to be checked page
+ * by page against Vite's dev server and the UI library's inline styles.
+ */
+class SecurityHeaders
+{
+    /**
+     * @param  Closure(Request): Response  $next
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        $response = $next($request);
+
+        if (! config()->boolean('security.headers')) {
+            return $response;
+        }
+
+        $headers = [
+            // No other site may show the app in a frame (clickjacking). Older
+            // browsers only know the first of the two.
+            'X-Frame-Options' => 'DENY',
+            'Content-Security-Policy' => "frame-ancestors 'none'",
+            // Browsers must not guess another type for, say, an uploaded file.
+            'X-Content-Type-Options' => 'nosniff',
+            // Other sites only learn the origin. 'same-origin' tells them nothing,
+            // but breaks third-party embeds that need it, such as map tiles.
+            'Referrer-Policy' => 'strict-origin-when-cross-origin',
+        ];
+
+        // Only https sites may ask browsers to stay on https.
+        if ($request->secure() || str_starts_with(config()->string('app.url'), 'https://')) {
+            $headers['Strict-Transport-Security'] = 'max-age=31536000';
+        }
+
+        foreach ($headers as $name => $value) {
+            if (! $response->headers->has($name)) {
+                $response->headers->set($name, $value);
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * Let the app's own pages show this response in a frame, such as a PDF preview:
+     *
+     *     return SecurityHeaders::allowSameOriginFraming(response()->file($path));
+     *
+     * @template TResponse of Response
+     *
+     * @param  TResponse  $response
+     * @return TResponse
+     */
+    public static function allowSameOriginFraming(Response $response): Response
+    {
+        $response->headers->set('X-Frame-Options', 'SAMEORIGIN');
+        // Added next to a policy the response may already have: browsers apply both.
+        $response->headers->set('Content-Security-Policy', "frame-ancestors 'self'", false);
+
+        return $response;
+    }
+}
+"""
+
+_SECURITY_HEADERS_TEST = r"""<?php
+
+namespace Tests\Feature;
+
+use App\Http\Middleware\SecurityHeaders;
+use Illuminate\Support\Facades\Route;
+use Tests\TestCase;
+
+class SecurityHeadersTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Off by default: SECURITY_HEADERS=true switches them on.
+        config(['security.headers' => true]);
+    }
+
+    public function test_every_response_has_the_security_headers()
+    {
+        foreach (['/up' => 200, '/this-page-does-not-exist' => 404] as $path => $status) {
+            $this->get($path)
+                ->assertStatus($status)
+                ->assertHeader('X-Frame-Options', 'DENY')
+                ->assertHeader('Content-Security-Policy', "frame-ancestors 'none'")
+                ->assertHeader('X-Content-Type-Options', 'nosniff')
+                ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        }
+    }
+
+    public function test_only_an_https_site_asks_browsers_to_stay_on_https()
+    {
+        config(['app.url' => 'http://localhost']);
+        $this->get('http://localhost/up')->assertHeaderMissing('Strict-Transport-Security');
+
+        config(['app.url' => 'https://app.example.com']);
+        $this->get('http://localhost/up')->assertHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+
+    public function test_nothing_is_added_when_they_are_switched_off()
+    {
+        config(['security.headers' => false]);
+
+        $this->get('/up')
+            ->assertHeaderMissing('X-Frame-Options')
+            ->assertHeaderMissing('Content-Security-Policy')
+            ->assertHeaderMissing('X-Content-Type-Options')
+            ->assertHeaderMissing('Referrer-Policy');
+    }
+
+    public function test_a_response_keeps_the_headers_it_sets_itself()
+    {
+        Route::get('/framed-by-us', fn () => SecurityHeaders::allowSameOriginFraming(response('preview')));
+        Route::get('/own-policy', fn () => response('')->header('Referrer-Policy', 'no-referrer'));
+
+        $this->get('/framed-by-us')
+            ->assertHeader('X-Frame-Options', 'SAMEORIGIN')
+            ->assertHeader('Content-Security-Policy', "frame-ancestors 'self'");
+        $this->get('/own-policy')
+            ->assertHeader('Referrer-Policy', 'no-referrer')
+            ->assertHeader('X-Frame-Options', 'DENY');
+    }
+}
+"""
+
+_USE_STATEMENT_RE = re.compile(r"^use ([^\n;]+);\n", re.MULTILINE)
+
+
+def _add_use_statement(source: str, name: str) -> str:
+    """Import ``name`` in a PHP file, keeping its ``use`` statements sorted as Pint wants them."""
+    imports = list(_USE_STATEMENT_RE.finditer(source))
+    if not imports:
+        raise RuntimeError(f"Could not find a `use` statement to add {name} to.")
+    if any(match.group(1) == name for match in imports):
+        return source
+    following = next((match for match in imports if match.group(1).lower() > name.lower()), None)
+    position = following.start() if following else imports[-1].end()
+    return f"{source[:position]}use {name};\n{source[position:]}"
+
+
+def _configure_security_headers(project_dir: Path) -> None:
+    """
+    Send security headers with every response, through a global middleware.
+
+    Done in Laravel rather than in nginx, so that the dev stack sends them as
+    well and one response can choose its own value. Every project gets it;
+    ``SECURITY_HEADERS=true`` switches it on at run time (config/security.php).
+
+    Also writes a test for them. It has to exist before the Pest conversion.
+    """
+    app_php = project_dir / "bootstrap" / "app.php"
+    if not app_php.is_file():
+        return
+    original = app_php.read_text()
+    if "SecurityHeaders" in original:
+        return
+    patched, count = _WITH_MIDDLEWARE_RE.subn(
+        lambda match: match.group(1) + _SECURITY_HEADERS_SNIPPET, original, count=1
+    )
+    if not count:
+        # Security relevant: don't leave it out silently.
+        raise RuntimeError("Could not find withMiddleware() in bootstrap/app.php to add the security headers.")
+    app_php.write_text(_add_use_statement(patched, "App\\Http\\Middleware\\SecurityHeaders"))
+
+    for path, content in (
+        ("config/security.php", _SECURITY_CONFIG),
+        ("app/Http/Middleware/SecurityHeaders.php", _SECURITY_HEADERS_MIDDLEWARE),
+        ("tests/Feature/SecurityHeadersTest.php", _SECURITY_HEADERS_TEST),
+    ):
+        target = project_dir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+
 _PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
     r"^[ \t]*AddLinkHeadersForPreloadedAssets::class,[ \t]*\n", re.MULTILINE
 )
@@ -1049,6 +1266,7 @@ def _build_inertia_project_zip_sync(
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
+        _configure_security_headers(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)

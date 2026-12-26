@@ -185,6 +185,7 @@ CLAIMS = [
     ("config/trustedproxy.php", "trustedproxy.php"),
     ("URL::forceRootUrl", "URL::forceRootUrl"),
     ("URL::forceScheme('https')", "URL::forceScheme('https')"),
+    ("`SECURITY_HEADERS=true` (off by default)", "env('SECURITY_HEADERS', false)"),
     ("AddLinkHeadersForPreloadedAssets", "AddLinkHeadersForPreloadedAssets"),
     ("`@fontsource/…`", "@fontsource/"),
     ("`server.host` and `hmr.host`", "hmr: {"),

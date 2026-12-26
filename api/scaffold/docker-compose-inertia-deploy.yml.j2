@@ -72,6 +72,11 @@ x-app-environment: &app-environment
   # Whose X-Forwarded-* headers the app believes. Empty means the private ranges in
   # config/trustedproxy.php; set it if the proxy connects from a public address.
   TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+  # Browsers send the session cookie over https only. `false` is for a deploy that is
+  # reached over plain http: there, nobody could log in.
+  SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
+  # `true` makes the app add security headers to every response (config/security.php).
+  SECURITY_HEADERS: ${SECURITY_HEADERS:-false}
   # The image has no .env, so without these config/app.php would fall back to `en`.
   # `{{ locale }}` is the locale the project was generated with; set either variable at deploy time to change it.
   APP_LOCALE: ${APP_LOCALE:-{{ locale }}}
