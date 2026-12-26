@@ -10,10 +10,16 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import time
 import zipfile
+from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 
+import psutil
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from services.generation_limits import GENERATION_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -1040,15 +1046,42 @@ def _build_env() -> dict[str, str]:
     return env
 
 
+# When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``
+# hands it to the thread that runs the commands.
+_deadline: ContextVar[float | None] = ContextVar("generation_deadline", default=None)
+
+
+def _kill_tree(process: subprocess.Popen) -> None:
+    """Kill a command and every process that it started."""
+    with suppress(psutil.NoSuchProcess):
+        root = psutil.Process(process.pid)
+        root.suspend()  # it can't start another one meanwhile
+        for child in root.children(recursive=True):
+            with suppress(psutil.NoSuchProcess):
+                child.kill()
+        root.kill()
+    process.wait()
+
+
 def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: bool = True) -> None:
-    subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        check=check,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        timeout=timeout,
-    )
+    """
+    Run a command for at most ``timeout`` seconds, or until the generation's deadline.
+
+    Composer and npm start more processes, and all of them are killed when time is up.
+    They stay in the server's process group, so that Ctrl+C stops them too.
+    """
+    deadline = _deadline.get()
+    remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL)
+    try:
+        returncode = process.wait(timeout=remaining)
+    except BaseException:
+        _kill_tree(process)
+        raise
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
 
 
 # ---------------------------------------------------------------------------
@@ -1103,7 +1136,10 @@ async def build_inertia_project_zip(
     """
     Scaffolds a complete Laravel + Inertia.js project on the server and returns
     a Docker-ready zip. See ``_build_inertia_project_zip_sync`` for the full flow.
+
+    Raises ``subprocess.TimeoutExpired`` when it takes longer than ``GENERATION_TIMEOUT``.
     """
+    _deadline.set(time.monotonic() + GENERATION_TIMEOUT)
     return await asyncio.to_thread(_build_inertia_project_zip_sync, context, templates)
 
 
