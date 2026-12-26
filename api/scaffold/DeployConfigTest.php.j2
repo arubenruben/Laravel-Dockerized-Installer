@@ -1,0 +1,87 @@
+<?php
+
+namespace Tests\Feature\Deploy;
+
+use Tests\TestCase;
+
+/**
+ * The Docker files and Laravel's config have to agree with each other. When an edit to
+ * one of them forgets the other, nothing breaks at once: these tests notice it.
+ */
+class DeployConfigTest extends TestCase
+{
+    public function test_every_variable_the_config_reads_reaches_the_deployed_app()
+    {
+        // Variables that staging and production do not pass, because their defaults are fine.
+        $defaultsAccepted = [
+{%- for line in accepted_lines %}
+            {{ line }}
+{%- endfor %}
+        ];
+
+        foreach (['docker-compose.stage.yml', 'docker-compose.prod.yml'] as $stack) {
+            preg_match('/^x-app-environment:.*\n((?:(?: .*)?\n)+)/m', file_get_contents(base_path($stack)), $block);
+            preg_match_all('/^  ([A-Z][A-Z0-9_]*):/m', $block[1] ?? '', $passed);
+            $this->assertNotEmpty($passed[1], "Found no variables in x-app-environment of {$stack}.");
+
+            foreach (glob(config_path('*.php')) as $file) {
+                $code = preg_replace('/^\s*\/\/.*$/m', '', file_get_contents($file));
+                preg_match_all('/\benv\(\s*[\'"]([A-Z][A-Z0-9_]*)[\'"]/', $code, $read);
+
+                foreach (array_diff($read[1], $passed[1], $defaultsAccepted) as $variable) {
+                    $this->fail(
+                        'config/'.basename($file)." reads {$variable}, but {$stack} does not pass it to the app, ".
+                        "so a value set on the host is ignored. Add `{$variable}: \${{ '{' }}{$variable}:-default}` to ".
+                        'x-app-environment in both stacks, with the default that the config file uses (`null` if it has none), '.
+                        'or, if its default is always fine, add it to the list in this test.'
+                    );
+                }
+            }
+        }
+    }
+{% if queue != 'sync' %}
+    public function test_a_running_job_is_not_handed_to_a_second_worker()
+    {
+        foreach (['docker-compose.stage.yml', 'docker-compose.prod.yml'] as $stack) {
+            $compose = file_get_contents(base_path($stack));
+
+            $retryAfter = preg_match('/^  {{ retry_after }}: (?:\$\{\w+:-)?(\d+)/m', $compose, $match)
+                ? (int) $match[1]
+                : config('queue.connections.{{ queue }}.retry_after');
+{% if horizon %}
+            $supervisors = [config('horizon.defaults'), ...array_values(config('horizon.environments'))];
+            $timeouts = array_filter(array_merge(...array_map(fn ($group) => array_column($group, 'timeout'), $supervisors)));
+{% else %}
+            preg_match('/--timeout=(?:\$\{\w+:-)?(\d+)/', $compose, $match);
+            $timeouts = array_map('intval', array_slice($match, 1));
+{% endif %}
+            $this->assertNotEmpty($timeouts, 'Found no job timeout for the worker.');
+            $this->assertGreaterThan(
+                max($timeouts),
+                $retryAfter,
+                "In {$stack}, {{ retry_after }} must be above the worker's timeout, or a job that is still running is run twice."
+            );
+        }
+    }
+{% endif %}
+    public function test_nginx_and_php_accept_the_same_upload_size()
+    {
+        $nginx = file_get_contents(base_path('docker/nginx.conf'));
+        $php = file_get_contents(base_path('docker/php/app.ini'));
+
+        preg_match('/^\s*client_max_body_size\s+(\w+);/m', $nginx, $body);
+        preg_match('/^post_max_size\s*=\s*(\w+)/m', $php, $post);
+        preg_match('/^upload_max_filesize\s*=\s*(\w+)/m', $php, $upload);
+
+        $this->assertSame(
+            ini_parse_quantity($post[1]),
+            ini_parse_quantity($body[1]),
+            'client_max_body_size (docker/nginx.conf) and post_max_size (docker/php/app.ini) must be equal.'
+        );
+        $this->assertLessThanOrEqual(
+            ini_parse_quantity($post[1]),
+            ini_parse_quantity($upload[1]),
+            'upload_max_filesize must not be above post_max_size (docker/php/app.ini).'
+        );
+    }
+}

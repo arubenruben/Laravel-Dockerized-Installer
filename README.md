@@ -172,6 +172,7 @@ laravel-<app_slug>-inertia-<kit>-docker.zip
     │   ├── php/fpm.conf               ← php-fpm settings
     │   ├── dev.entrypoint.sh          ← dev: composer install, migrate, wait for Vite
     │   └── prod.entrypoint.sh         ← stage/prod: storage setup, migrate, php-fpm + nginx (or worker mode)
+    ├── tests/Feature/Deploy/DeployConfigTest.php  ← checks that the Docker files and Laravel's config agree
     ├── .dockerignore
     ├── .env                           ← the kit's .env + Docker settings, generated APP_KEY
     ├── .env.stage.example, .env.prod.example  ← every deploy variable, secrets and settings apart
@@ -274,6 +275,7 @@ api/
     ├── docker-compose-inertia-v2.yml.j2   v2 dev stack: app + vite + worker (+ db, redis)
     ├── docker-compose-inertia-deploy.yml.j2   v2 staging and production stacks (rendered twice)
     ├── env.deploy.example.j2      v2 list of the staging/production variables (rendered twice)
+    ├── DeployConfigTest.php.j2    v2 test that the Docker files and Laravel's config agree
     ├── nginx.conf.j2              v2 nginx vhost (upload limit, FastCGI buffers)
     ├── php.ini.j2                 v2 PHP settings: upload limits, memory_limit, request-parsing limits
     ├── php-fpm.conf.j2            v2 php-fpm settings
