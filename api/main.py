@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import FastAPI
 from services import github_service
 from contextlib import asynccontextmanager
@@ -10,14 +12,23 @@ from dto.responses.health_response import HealthResponse
 
 
 # ---------------------------------------------------------------------------
-# Lifespan: initialise the version list at startup
+# Lifespan: keep the version list up to date in the background
 # ---------------------------------------------------------------------------
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await github_service.initialize_versions()
+    # Not awaited: only /v1/release needs the list, so GitHub being unreachable must not keep
+    # the rest of the API from starting.
+    github_service.load_cached_versions()
+    refresher = asyncio.create_task(github_service.keep_versions_fresh(on_update=_reset_openapi_schema))
     yield
+    refresher.cancel()
+
+
+def _reset_openapi_schema() -> None:
+    """Make /docs rebuild the schema, which lists the available versions."""
+    app.openapi_schema = None
 
 
 # ---------------------------------------------------------------------------

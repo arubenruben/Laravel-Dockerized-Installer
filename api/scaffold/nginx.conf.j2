@@ -1,3 +1,9 @@
+# The container's healthcheck asks for /up every 30 seconds: only log it when it fails.
+map "$request_uri $status" $log_request {
+    "/up 200" 0;
+    default   1;
+}
+
 server {
     listen 80;
     server_name _;
@@ -6,6 +12,14 @@ server {
     index index.php;
 
     charset utf-8;
+
+    # To the container's output, for `docker compose logs`. A file would grow inside
+    # the container until it is replaced, and be lost with it.
+    access_log /dev/stdout main if=$log_request;
+    error_log /dev/stderr warn;
+
+    # No nginx version in the Server header or on error pages.
+    server_tokens off;
 
     # nginx's default (1M) answers 413 before PHP is invoked. Must match
     # post_max_size in docker/php/app.ini.

@@ -1,0 +1,31 @@
+{# Included by both entrypoints. `run_as` prefixes the command, e.g. `su-exec www-data `. -#}
+# ── Wait for the database ────────────────────────────────────────────────────
+# Only connects, and does nothing else: if the migration itself were the check, a
+# broken one would be retried and reported as an unreachable database.
+check_database() {
+    {{ run_as }}php -r '
+        require "vendor/autoload.php";
+        try {
+            $app = require "bootstrap/app.php";
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            Illuminate\Support\Facades\DB::connection()->getPdo();
+        } catch (Throwable $e) {
+            echo $e->getMessage();
+            exit(1);
+        }
+    ' 2>&1
+}
+
+echo "==> Waiting for the database to be ready..."
+MAX_RETRIES=30
+ATTEMPT=0
+until DB_ERROR=$(check_database); do
+    ATTEMPT=$((ATTEMPT + 1))
+    if [ "$ATTEMPT" -ge "$MAX_RETRIES" ]; then
+        echo "ERROR: Could not connect to the database after ${MAX_RETRIES} attempts. Last error:"
+        echo "$DB_ERROR"
+        exit 1
+    fi
+    echo "    Not ready yet ($(echo "$DB_ERROR" | tail -n 1)), retrying in 3 s... (${ATTEMPT}/${MAX_RETRIES})"
+    sleep 3
+done

@@ -6,7 +6,7 @@ RUN apk add --no-cache \
     bash curl zip unzip git nginx nodejs npm libpng-dev libjpeg-turbo-dev freetype-dev \
     oniguruma-dev libxml2-dev su-exec && \
     docker-php-ext-configure gd --with-freetype --with-jpeg && \
-{% if db == 'mysql' %}
+{% if db in ('mysql', 'mariadb') %}
     docker-php-ext-install pdo pdo_mysql mbstring gd xml bcmath opcache pcntl
 {% elif db == 'postgres' %}
     apk add --no-cache postgresql-dev && \
@@ -20,6 +20,7 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY docker/nginx.conf /etc/nginx/http.d/default.conf
 # `zz-` sorts last in conf.d, so these values override the base image's ini files.
 COPY docker/php/app.ini /usr/local/etc/php/conf.d/zz-app.ini
+COPY docker/php/fpm.conf /usr/local/etc/php-fpm.d/zzz-app.conf
 
 WORKDIR /var/www/html
 COPY . .

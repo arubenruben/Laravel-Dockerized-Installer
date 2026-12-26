@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 from main import app
 from services import installer_service
 
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["sync", "database", "redis"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
@@ -36,8 +36,12 @@ REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
     "DB_PASSWORD": "db-secret",
-    "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 MIB = 1024**2
@@ -47,6 +51,7 @@ VARIABLE_SUFFIXES = ["CPU_LIMIT", "MEM_LIMIT", "CPU_RESERVATION", "MEM_RESERVATI
 # (prefix, CPU limit, memory limit, CPU reservation, memory reservation)
 APP = ("APP_", "1.0", "512M", "0.25", "256M")
 WORKER = ("WORKER_", "1.0", "512M", "0.25", "256M")
+SCHEDULER = ("SCHEDULER_", "0.5", "256M", "0.1", "128M")
 POSTGRES = ("DB_", "1.0", "512M", "0.25", "256M")
 MYSQL = ("DB_", "1.0", "1G", "0.25", "512M")
 REDIS = ("REDIS_", "0.5", "256M", "0.1", "128M")
@@ -57,6 +62,7 @@ def _expected_limits(db: str, queue: str) -> dict[str, tuple[str, str, str, str,
     services = {"app": APP}
     if queue != "sync":
         services["worker"] = WORKER
+    services["scheduler"] = SCHEDULER  # on by default
     if db != "sqlite":
         services["db"] = MYSQL if db == "mysql" else POSTGRES
     if queue == "redis":
@@ -134,7 +140,7 @@ def test_every_service_has_limits_and_reservations_with_its_own_prefix(client, s
 
     assert set(services) == set(expected)  # no service is left without limits
     for name, defaults in expected.items():
-        assert services[name]["deploy"] == {"resources": _resources(*defaults)}, name
+        assert services[name]["deploy"]["resources"] == _resources(*defaults), name
 
 
 def test_mysql_defaults_are_higher_than_postgres(client):
@@ -149,7 +155,7 @@ def test_mysql_defaults_are_higher_than_postgres(client):
 
 def test_worker_and_app_are_limited_independently(client):
     services = _compose(_get_project(client, queue="database"), "docker-compose.prod.yml")["services"]
-    names = lambda service: set(re.findall(r"\$\{(\w+)", json.dumps(service["deploy"])))  # noqa: E731
+    names = lambda service: set(re.findall(r"\$\{(\w+)", json.dumps(service["deploy"]["resources"])))  # noqa: E731
 
     assert names(services["app"]) == {f"APP_{suffix}" for suffix in VARIABLE_SUFFIXES}
     assert names(services["worker"]) == {f"WORKER_{suffix}" for suffix in VARIABLE_SUFFIXES}
@@ -172,7 +178,7 @@ def test_header_documents_the_variables_and_the_cgroup_workaround(client, stack)
 
     assert "<PREFIX>CPU_LIMIT" in prose and "<PREFIX>MEM_LIMIT" in prose
     assert "<PREFIX>CPU_RESERVATION" in prose and "<PREFIX>MEM_RESERVATION" in prose
-    assert "(APP_, WORKER_, DB_, REDIS_)" in prose
+    assert "(APP_, WORKER_, SCHEDULER_, DB_, REDIS_)" in prose
     assert "cannot enter cgroupv2 ... in threaded mode" in prose
     assert all(line.startswith("#") or not line for line in header.splitlines())
 
@@ -262,6 +268,7 @@ def test_config_resolves_the_default_limits(client, tmp_path, stack, db, db_numb
     assert {name: _numbers(service) for name, service in services.items()} == {
         "app": (1, 512, 0.25, 256),
         "worker": (1, 512, 0.25, 256),
+        "scheduler": (0.5, 256, 0.1, 128),
         "db": db_numbers,
         "redis": (0.5, 256, 0.1, 128),
     }
@@ -283,6 +290,7 @@ def test_config_takes_every_variable_of_every_service_from_the_environment(clien
     values = {
         "APP_": ("2", "2G", "0.5", "1G"),
         "WORKER_": ("1.5", "768M", "0.3", "384M"),
+        "SCHEDULER_": ("0.6", "300M", "0.2", "150M"),
         "DB_": ("3", "4G", "1", "2G"),
         "REDIS_": ("0.75", "320M", "0.2", "160M"),
     }  # in VARIABLE_SUFFIXES order
@@ -296,6 +304,7 @@ def test_config_takes_every_variable_of_every_service_from_the_environment(clien
     assert {name: _numbers(service) for name, service in services.items()} == {
         "app": (2, 2048, 0.5, 1024),
         "worker": (1.5, 768, 0.3, 384),
+        "scheduler": (0.6, 300, 0.2, 150),
         "db": (3, 4096, 1, 2048),
         "redis": (0.75, 320, 0.2, 160),
     }

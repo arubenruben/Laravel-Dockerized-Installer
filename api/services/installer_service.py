@@ -9,10 +9,17 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import textwrap
+import time
 import zipfile
+from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 
+import psutil
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+from services.generation_limits import GENERATION_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -32,16 +39,7 @@ TEMPLATES: list[tuple[str, str]] = [
 # one file (see ``INERTIA_SERVER_TEMPLATES_V2``).
 TemplateSpec = tuple[str, str] | tuple[str, str, dict]
 
-# Templates injected into the server-generated Inertia project (v1: dev-only,
-# php-cli + php artisan serve).
-INERTIA_SERVER_TEMPLATES: list[TemplateSpec] = [
-    ("Dockerfile-inertia.j2", "Dockerfile"),
-    ("docker-compose-inertia.yml.j2", "docker-compose.yml"),
-    ("entrypoint.sh.j2", "entrypoint.sh"),
-    ("README.inertia.md.j2", "README.md"),
-]
-
-# Templates injected into the server-generated Inertia project (v2: adds
+# Templates injected into the server-generated Inertia project (a dev stack, plus
 # staging/production stacks running php-fpm + nginx, with dev vs. stage/prod
 # entrypoints split out). Both stacks render the same deploy template; the
 # extra context sets what differs: ``deploy_env`` is the value of ``APP_ENV``,
@@ -59,21 +57,16 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
         "docker-compose.prod.yml",
         {"deploy_env": "production", "env_suffix": "prod"},
     ),
+    ("env.deploy.example.j2", ".env.stage.example", {"deploy_env": "staging", "env_suffix": "stage"}),
+    ("env.deploy.example.j2", ".env.prod.example", {"deploy_env": "production", "env_suffix": "prod"}),
     ("nginx.conf.j2", "docker/nginx.conf"),
     ("php.ini.j2", "docker/php/app.ini"),
+    ("php-fpm.conf.j2", "docker/php/fpm.conf"),
     ("dev.entrypoint.sh.j2", "docker/dev.entrypoint.sh"),
     ("prod.entrypoint.sh.j2", "docker/prod.entrypoint.sh"),
     ("dockerignore.j2", ".dockerignore"),
     ("README.inertia-v2.md.j2", "README.md"),
 ]
-
-# The image build-and-push pipeline for each ``ci_provider`` other than ``none``:
-# (template file, destination path). The selected one is rendered alongside the
-# project's templates; ``none`` adds no file.
-CI_TEMPLATES: dict[str, tuple[str, str]] = {
-    "github": ("github-docker-publish.yml.j2", ".github/workflows/docker-publish.yml"),
-    "gitlab": ("gitlab-ci.yml.j2", ".gitlab-ci.yml"),
-}
 
 # Composer package for each Inertia starter kit.
 _STARTER_KIT_PACKAGES: dict[str, str] = {
@@ -183,85 +176,117 @@ def _starter_kit_ref(starter_kit: str, auth_provider: str, teams: bool) -> str:
     return f"{package}:{branch}" if branch else package
 
 
-_REMOTE_FONT_IMPORT_RE = re.compile(
-    r"^\s*@import\s+url\(['\"]https?://fonts\.(?:bunny\.net|googleapis\.com)[^'\"]*['\"]\)\s*;\s*$",
-    re.MULTILINE,
-)
+def _vite_config(project_dir: Path) -> Path | None:
+    """The kit's Vite configuration: ``vite.config.ts``, or ``.js`` in the Livewire kits."""
+    for name in ("vite.config.ts", "vite.config.js"):
+        if (project_dir / name).is_file():
+            return project_dir / name
+    return None
 
 
-def _strip_remote_font_imports(project_dir: Path) -> None:
+_FONT_IMPORT_RE = re.compile(r"import \{ bunny \} from (['\"])laravel-vite-plugin/fonts\1")
+_BUNNY_FONT_RE = re.compile(r"\bbunny\((\s*)(['\"])(?P<family>[^'\"]+)\2")
+_REMOTE_FONT_PROVIDER_RE = re.compile(r"\b(bunny|google)\b")
+
+
+def _use_npm_fonts(project_dir: Path) -> list[str]:
     """
-    Remove ``@import url(...)`` lines pulling Google/Bunny fonts into the
-    generated project's CSS.
+    Make ``vite.config`` take its fonts from npm packages instead of a CDN.
 
-    Recent ``laravel-vite-plugin`` versions self-host these fonts by
-    fetching them from the network during ``npm run build`` (triggered by
-    chisel's ``install:features`` apply step). The installer server has no
-    route to those font CDNs, so the fetch hangs until it times out and
-    fails the whole build. Stripping the import keeps the build local;
-    the app simply falls back to the default Tailwind font stack.
+    The starter kits declare their font with ``laravel-vite-plugin``'s ``bunny`` provider, which
+    downloads it from fonts.bunny.net on every ``vite build`` and fails the build when it can't:
+    here, and in every ``docker build`` of the generated project. The plugin's ``fontsource``
+    provider reads the same font from an ``@fontsource/*`` package; it takes the same options.
+
+    Returns the npm packages the new configuration needs. Logs a warning if the configuration
+    still names a remote provider, so a change in the kits doesn't go unnoticed.
     """
-    css_dir = project_dir / "resources" / "css"
-    if not css_dir.is_dir():
-        return
-    for css_file in css_dir.rglob("*.css"):
-        original = css_file.read_text()
-        stripped = _REMOTE_FONT_IMPORT_RE.sub("", original)
-        if stripped != original:
-            css_file.write_text(stripped)
+    vite_config = _vite_config(project_dir)
+    if vite_config is None:
+        return []
+    original = vite_config.read_text()
+    packages: list[str] = []
+
+    def to_fontsource(match: re.Match) -> str:
+        packages.append("@fontsource/" + re.sub(r"[^a-z0-9]+", "-", match["family"].lower()).strip("-"))
+        return match.group(0).replace("bunny", "fontsource", 1)
+
+    patched, imports = _FONT_IMPORT_RE.subn(
+        lambda match: match.group(0).replace("bunny", "fontsource", 1), original
+    )
+    if imports:
+        patched = _BUNNY_FONT_RE.sub(to_fontsource, patched)
+        vite_config.write_text(patched)
+    if provider := _REMOTE_FONT_PROVIDER_RE.search(patched):
+        logger.warning(
+            "%s still uses the remote font provider %r: the build of the generated project depends "
+            "on a CDN. Update _use_npm_fonts to what the starter kit ships now.",
+            vite_config.name,
+            provider.group(1),
+        )
+    return sorted(set(packages))
 
 
-_VITE_DEFINE_CONFIG_RE = re.compile(r"defineConfig\(\{")
+_VITE_DEFINE_CONFIG_RE = re.compile(r"defineConfig\(\{\n?")
+_VITE_SERVER_BLOCK_RE = re.compile(r"^( {4}|\t)server: \{\n", re.MULTILINE)
 
-_VITE_DEV_SERVER_CONFIG = """server: {
-        host: '0.0.0.0',
+_VITE_DEV_SERVER_OPTIONS = """        host: '0.0.0.0',
         hmr: {
             host: 'localhost',
         },
-    },
 """
 
 
 def _configure_vite_dev_server(project_dir: Path) -> None:
     """
-    Add an explicit ``server`` block to the generated ``vite.config.ts``.
+    Set ``server.host`` and ``server.hmr.host`` in the generated ``vite.config``.
 
     The dev container runs ``vite --host``, which binds to all interfaces
     (``::``) inside the container. Without an explicit ``server.hmr.host``,
     laravel-vite-plugin falls back to that raw bind address when writing
     ``public/hot``, producing an URL like ``http://[::]:5173`` that's
-    unreachable from the host browser. Laravel then can't detect the dev
-    server and falls back to the (nonexistent) production manifest,
-    raising ``ViteManifestNotFoundException``. Pinning ``host: '0.0.0.0'``
+    unreachable from the host browser. Pinning ``host: '0.0.0.0'``
     and ``hmr.host: 'localhost'`` keeps the container listening everywhere
     while reporting the host-reachable address (via the ``5173:5173`` port
     mapping) for assets/HMR.
+
+    The options go into the ``server`` block the kits ship, or into a new one.
     """
-    vite_config = project_dir / "vite.config.ts"
-    if not vite_config.is_file():
+    vite_config = _vite_config(project_dir)
+    if vite_config is None:
         return
     original = vite_config.read_text()
-    if re.search(r"\bserver\s*:", original):
+    if re.search(r"\bhmr\s*:", original):
         return
-    patched, count = _VITE_DEFINE_CONFIG_RE.subn(
-        "defineConfig({\n    " + _VITE_DEV_SERVER_CONFIG, original, count=1
+    patched, count = _VITE_SERVER_BLOCK_RE.subn(
+        lambda match: match.group(0) + _VITE_DEV_SERVER_OPTIONS, original, count=1
     )
+    if not count and not re.search(r"\bserver\s*:", original):
+        patched, count = _VITE_DEFINE_CONFIG_RE.subn(
+            "defineConfig({\n    server: {\n" + _VITE_DEV_SERVER_OPTIONS + "    },\n", original, count=1
+        )
     if count:
         vite_config.write_text(patched)
+    else:
+        logger.warning(
+            "Could not set server.hmr.host in %s: the dev server will advertise an address the "
+            "browser may not reach.",
+            vite_config.name,
+        )
 
 
 _WITH_MIDDLEWARE_RE = re.compile(
     r"(->withMiddleware\(function \(Middleware \$middleware\)(?:: void)?\s*\{\n)"
 )
 
-_TRUST_PROXIES_SNIPPET = """        // The app container is only ever reached through the Docker
-        // reverse proxy (see docker-compose.*.yml), which terminates TLS
-        // and forwards plain HTTP with X-Forwarded-* headers. Without
-        // trusting it, Laravel sees every request as HTTP and generates
-        // insecure (http://) URLs for assets, redirects, etc., and
-        // $request->ip() resolves to the proxy instead of the real client.
+_TRUST_PROXIES_SNIPPET = """        // The reverse proxy in front of the app terminates TLS and forwards
+        // plain HTTP with X-Forwarded-* headers. Without trusting it, Laravel
+        // sees every request as HTTP and generates insecure (http://) URLs
+        // for assets, redirects, etc., and $request->ip() resolves to the
+        // proxy instead of the real client. There is no `at:` on purpose: the
+        // trusted addresses come from config/trustedproxy.php, and trusting
+        // every sender ('*') would let any client choose its own IP address.
         $middleware->trustProxies(
-            at: '*',
             headers: SymfonyRequest::HEADER_X_FORWARDED_FOR
                 | SymfonyRequest::HEADER_X_FORWARDED_HOST
                 | SymfonyRequest::HEADER_X_FORWARDED_PORT
@@ -270,21 +295,48 @@ _TRUST_PROXIES_SNIPPET = """        // The app container is only ever reached th
 
 """
 
+# Laravel's ``TrustProxies`` middleware reads this file when ``trustProxies()`` gets no ``at:``.
+_TRUSTED_PROXY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Trusted Proxies
+    |--------------------------------------------------------------------------
+    |
+    | Comma-separated addresses or CIDR ranges of the reverse proxies whose
+    | X-Forwarded-* headers are believed; anyone else's are ignored. The
+    | default is the private and loopback ranges: they cover a proxy on a
+    | Docker network, and one on the host that reaches the published port
+    | through the bridge gateway. Set TRUSTED_PROXIES to narrow it to your
+    | proxy, or to add one that connects from a public address.
+    |
+    */
+
+    'proxies' => env('TRUSTED_PROXIES') ?: '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,::1,fc00::/7',
+
+];
+"""
+
 _LAST_USE_STATEMENT_RE = re.compile(r"(^use [^\n]+;\n)(?!use )", re.MULTILINE)
 
 
 def _configure_trusted_proxies(project_dir: Path) -> None:
     """
-    Trust the Docker reverse proxy's forwarded headers in ``bootstrap/app.php``.
+    Trust the reverse proxy's forwarded headers in ``bootstrap/app.php``.
 
-    The generated app container is only reachable through an external
-    TLS-terminating reverse proxy on the Docker ``proxy-net`` network, which
+    The generated app sits behind a TLS-terminating reverse proxy, which
     forwards plain HTTP. Without ``trustProxies``, ``Request::isSecure()``
     always evaluates to false (causing Vite/route URLs to be generated as
     ``http://`` and get blocked as mixed content once loaded over HTTPS),
     and ``$request->ip()`` resolves to the proxy rather than the real
     client, silently breaking per-IP rate limiting (e.g. Fortify's login
     throttle).
+
+    Only the addresses in ``config/trustedproxy.php`` are trusted (private
+    ranges, or ``TRUSTED_PROXIES``). Trusting every sender would let a client
+    pick its own IP, which gets around that same rate limiting.
     """
     app_php = project_dir / "bootstrap" / "app.php"
     if not app_php.is_file():
@@ -306,6 +358,255 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
         if not import_count:
             return
     app_php.write_text(patched)
+
+    config = project_dir / "config" / "trustedproxy.php"
+    if not config.exists():
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(_TRUSTED_PROXY_CONFIG)
+
+
+_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response, if SECURITY_HEADERS=true. Prepended, so the ones that other
+        // middleware sends (maintenance mode, for example) get them too.
+        $middleware->prepend(SecurityHeaders::class);
+
+"""
+
+_SECURITY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Security Headers
+    |--------------------------------------------------------------------------
+    |
+    | Whether App\\Http\\Middleware\\SecurityHeaders adds its headers to every
+    | response. Off unless SECURITY_HEADERS=true. Leave it off when something in
+    | front of the app, such as the reverse proxy, already sends them.
+    |
+    */
+
+    'headers' => (bool) env('SECURITY_HEADERS', false),
+
+];
+"""
+
+_SECURITY_HEADERS_MIDDLEWARE = r"""<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\Response;
+
+/**
+ * Adds security headers to every response when SECURITY_HEADERS=true.
+ *
+ * A header that the response already has is never replaced, so a single route
+ * can choose its own value.
+ *
+ * There is no script or style policy (CSP) on purpose: it has to be checked page
+ * by page against Vite's dev server and the UI library's inline styles.
+ */
+class SecurityHeaders
+{
+    /**
+     * @param  Closure(Request): Response  $next
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        $response = $next($request);
+
+        if (! config()->boolean('security.headers')) {
+            return $response;
+        }
+
+        $headers = [
+            // No other site may show the app in a frame (clickjacking). Older
+            // browsers only know the first of the two.
+            'X-Frame-Options' => 'DENY',
+            'Content-Security-Policy' => "frame-ancestors 'none'",
+            // Browsers must not guess another type for, say, an uploaded file.
+            'X-Content-Type-Options' => 'nosniff',
+            // Other sites only learn the origin. 'same-origin' tells them nothing,
+            // but breaks third-party embeds that need it, such as map tiles.
+            'Referrer-Policy' => 'strict-origin-when-cross-origin',
+        ];
+
+        // Only https sites may ask browsers to stay on https.
+        if ($request->secure() || str_starts_with(config()->string('app.url'), 'https://')) {
+            $headers['Strict-Transport-Security'] = 'max-age=31536000';
+        }
+
+        foreach ($headers as $name => $value) {
+            if (! $response->headers->has($name)) {
+                $response->headers->set($name, $value);
+            }
+        }
+
+        return $response;
+    }
+
+    /**
+     * Let the app's own pages show this response in a frame, such as a PDF preview:
+     *
+     *     return SecurityHeaders::allowSameOriginFraming(response()->file($path));
+     *
+     * @template TResponse of Response
+     *
+     * @param  TResponse  $response
+     * @return TResponse
+     */
+    public static function allowSameOriginFraming(Response $response): Response
+    {
+        $response->headers->set('X-Frame-Options', 'SAMEORIGIN');
+        // Added next to a policy the response may already have: browsers apply both.
+        $response->headers->set('Content-Security-Policy', "frame-ancestors 'self'", false);
+
+        return $response;
+    }
+}
+"""
+
+_SECURITY_HEADERS_TEST = r"""<?php
+
+namespace Tests\Feature;
+
+use App\Http\Middleware\SecurityHeaders;
+use Illuminate\Support\Facades\Route;
+use Tests\TestCase;
+
+class SecurityHeadersTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Off by default: SECURITY_HEADERS=true switches them on.
+        config(['security.headers' => true]);
+    }
+
+    public function test_every_response_has_the_security_headers()
+    {
+        foreach (['/up' => 200, '/this-page-does-not-exist' => 404] as $path => $status) {
+            $this->get($path)
+                ->assertStatus($status)
+                ->assertHeader('X-Frame-Options', 'DENY')
+                ->assertHeader('Content-Security-Policy', "frame-ancestors 'none'")
+                ->assertHeader('X-Content-Type-Options', 'nosniff')
+                ->assertHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        }
+    }
+
+    public function test_only_an_https_site_asks_browsers_to_stay_on_https()
+    {
+        config(['app.url' => 'http://localhost']);
+        $this->get('http://localhost/up')->assertHeaderMissing('Strict-Transport-Security');
+
+        config(['app.url' => 'https://app.example.com']);
+        $this->get('http://localhost/up')->assertHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+
+    public function test_nothing_is_added_when_they_are_switched_off()
+    {
+        config(['security.headers' => false]);
+
+        $this->get('/up')
+            ->assertHeaderMissing('X-Frame-Options')
+            ->assertHeaderMissing('Content-Security-Policy')
+            ->assertHeaderMissing('X-Content-Type-Options')
+            ->assertHeaderMissing('Referrer-Policy');
+    }
+
+    public function test_a_response_keeps_the_headers_it_sets_itself()
+    {
+        Route::get('/framed-by-us', fn () => SecurityHeaders::allowSameOriginFraming(response('preview')));
+        Route::get('/own-policy', fn () => response('')->header('Referrer-Policy', 'no-referrer'));
+
+        $this->get('/framed-by-us')
+            ->assertHeader('X-Frame-Options', 'SAMEORIGIN')
+            ->assertHeader('Content-Security-Policy', "frame-ancestors 'self'");
+        $this->get('/own-policy')
+            ->assertHeader('Referrer-Policy', 'no-referrer')
+            ->assertHeader('X-Frame-Options', 'DENY');
+    }
+}
+"""
+
+_USE_STATEMENT_RE = re.compile(r"^use ([^\n;]+);\n", re.MULTILINE)
+
+
+def _add_use_statement(source: str, name: str) -> str:
+    """Import ``name`` in a PHP file, keeping its ``use`` statements sorted as Pint wants them."""
+    imports = list(_USE_STATEMENT_RE.finditer(source))
+    if not imports:
+        raise RuntimeError(f"Could not find a `use` statement to add {name} to.")
+    if any(match.group(1) == name for match in imports):
+        return source
+    following = next((match for match in imports if match.group(1).lower() > name.lower()), None)
+    position = following.start() if following else imports[-1].end()
+    return f"{source[:position]}use {name};\n{source[position:]}"
+
+
+def _configure_security_headers(project_dir: Path) -> None:
+    """
+    Send security headers with every response, through a global middleware.
+
+    Done in Laravel rather than in nginx, so that the dev stack sends them as
+    well and one response can choose its own value. Every project gets it;
+    ``SECURITY_HEADERS=true`` switches it on at run time (config/security.php).
+
+    Also writes a test for them. It has to exist before the Pest conversion.
+    """
+    app_php = project_dir / "bootstrap" / "app.php"
+    if not app_php.is_file():
+        return
+    original = app_php.read_text()
+    if "SecurityHeaders" in original:
+        return
+    patched, count = _WITH_MIDDLEWARE_RE.subn(
+        lambda match: match.group(1) + _SECURITY_HEADERS_SNIPPET, original, count=1
+    )
+    if not count:
+        # Security relevant: don't leave it out silently.
+        raise RuntimeError("Could not find withMiddleware() in bootstrap/app.php to add the security headers.")
+    app_php.write_text(_add_use_statement(patched, "App\\Http\\Middleware\\SecurityHeaders"))
+
+    for path, content in (
+        ("config/security.php", _SECURITY_CONFIG),
+        ("app/Http/Middleware/SecurityHeaders.php", _SECURITY_HEADERS_MIDDLEWARE),
+        ("tests/Feature/SecurityHeadersTest.php", _SECURITY_HEADERS_TEST),
+    ):
+        target = project_dir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+
+_STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
+
+
+def _configure_stderr_log_stream(project_dir: Path) -> None:
+    """
+    Let ``LOG_STDERR_STREAM`` choose where the ``stderr`` log channel writes to.
+
+    Laravel's scheduler redirects the output of every command it runs to ``/dev/null``. With
+    ``LOG_CHANNEL=stderr`` that includes the command's log, so its errors would be lost.
+    ``prod.entrypoint.sh`` points the variable at a file descriptor the redirect doesn't touch.
+    """
+    config = project_dir / "config" / "logging.php"
+    if not config.is_file():
+        return
+    original = config.read_text()
+    if "LOG_STDERR_STREAM" in original:
+        return
+    patched = original.replace(_STDERR_LOG_STREAM, "'stream' => env('LOG_STDERR_STREAM', 'php://stderr')", 1)
+    if patched == original:
+        logger.warning(
+            "Could not find the stream of the stderr channel in config/logging.php: what scheduled "
+            "commands log in staging and production will be lost."
+        )
+        return
+    config.write_text(patched)
 
 
 _PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
@@ -390,24 +691,79 @@ def _configure_force_https_scheme(project_dir: Path) -> None:
     forward ``X-Forwarded-Proto``, generated URLs still stay ``https://``
     whenever ``APP_URL`` itself is HTTPS.
     """
+    _patch_boot_with_url_facade(project_dir, _FORCE_SCHEME_SNIPPET, marker="forceScheme")
+
+
+def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str) -> None:
+    """
+    Prepend ``snippet`` to ``AppServiceProvider::boot()`` and import the ``URL`` facade.
+
+    Does nothing if the provider already contains ``marker``, so it is idempotent. Fails if the
+    provider can't be patched: links built from the request's host are a security problem, so the
+    patch must not be left out silently.
+    """
     provider_php = project_dir / "app" / "Providers" / "AppServiceProvider.php"
     if not provider_php.is_file():
         return
     original = provider_php.read_text()
-    if "forceScheme" in original:
+    if marker in original:
         return
     patched, count = _BOOT_METHOD_RE.subn(
-        r"\1" + _FORCE_SCHEME_SNIPPET, original, count=1
+        lambda match: match.group(1) + snippet, original, count=1
     )
     if not count:
-        return
+        raise RuntimeError(f"Could not find boot() in AppServiceProvider.php to add {marker}().")
     if "Illuminate\\Support\\Facades\\URL" not in patched:
         patched, import_count = _LAST_USE_STATEMENT_RE.subn(
             r"\1use Illuminate\\Support\\Facades\\URL;\n", patched, count=1
         )
         if not import_count:
-            return
+            raise RuntimeError("Could not find a `use` statement in AppServiceProvider.php to extend.")
     provider_php.write_text(patched)
+
+
+_FORCE_ROOT_URL_SNIPPET = """        // Build every link from APP_URL instead of the request's Host header,
+        // which the client controls: a password-reset request sent with a
+        // forged host would otherwise email a link, token included, that
+        // points to the attacker's site. Locally the host still follows the
+        // request, so the app also works from another device on the network.
+        $root = rtrim((string) config('app.url'), '/');
+        if ($root !== '' && ! $this->app->environment('local')) {
+            URL::forceRootUrl($root);
+        }
+
+"""
+
+
+def _configure_root_url(project_dir: Path) -> None:
+    """
+    Build absolute URLs from ``APP_URL`` in ``AppServiceProvider::boot()``, except locally.
+
+    By default Laravel takes the host of the links it generates from the request
+    (``Host``, or ``X-Forwarded-Host`` from a trusted proxy), so whoever sends the
+    request picks the host of the links in the emails it triggers.
+    """
+    _patch_boot_with_url_facade(project_dir, _FORCE_ROOT_URL_SNIPPET, marker="forceRootUrl")
+
+
+_HORIZON_QUEUE_RE = re.compile(r"'queue' => \['default'\]")
+
+
+def _configure_horizon_queues(project_dir: Path, queues: list[str]) -> None:
+    """
+    Make Horizon's supervisor process ``queues`` instead of only ``default``.
+
+    Raises when it cannot: jobs on a queue no supervisor watches wait forever, without an error.
+    """
+    if queues == ["default"]:
+        return
+    config = project_dir / "config" / "horizon.php"
+    original = config.read_text() if config.is_file() else ""
+    value = ", ".join(f"'{queue}'" for queue in queues)
+    patched, count = _HORIZON_QUEUE_RE.subn(f"'queue' => [{value}]", original)
+    if not count:
+        raise RuntimeError("Could not find the supervisor's queue in config/horizon.php.")
+    config.write_text(patched)
 
 
 # Matches the entry whether ``telescope:install`` wrote it fully qualified
@@ -491,6 +847,124 @@ def _configure_telescope_dev_only(project_dir: Path) -> None:
 _ENV_LINE_RE = re.compile(r"^\s*(?P<comment>#\s*)?(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_.]*)=")
 
 
+_RETENTION_CONFIG_HEAD = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Data Retention
+    |--------------------------------------------------------------------------
+    |
+    | How long the housekeeping tasks scheduled in routes/console.php keep
+    | records that otherwise pile up forever.
+    |
+    */
+"""
+
+
+def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, horizon: bool) -> None:
+    """
+    Schedule the pruning of tables that grow forever, and write the retention periods it uses.
+
+    Appends to ``routes/console.php``, which the ``scheduler`` service runs, and creates
+    ``config/retention.php`` when a task needs it. What the kit schedules itself stays (the teams
+    kits delete expired invitations), and a command that is already scheduled is not added again.
+    """
+    console_php = project_dir / "routes" / "console.php"
+    if not console_php.is_file():
+        return
+    original = console_php.read_text()
+
+    def missing(command: str) -> bool:
+        return f"'{command}'" not in original
+
+    tasks = []
+    if missing("model:prune"):
+        tasks.append("Schedule::command('model:prune')->daily()->withoutOverlapping();")
+    retention = []
+    imports = ["use Illuminate\\Support\\Facades\\Schedule;\n"]
+    if queue != "sync":
+        hours = "['--hours' => config()->integer('retention.failed_jobs_days') * 24]"
+        tasks += [
+            f"Schedule::command('queue:{command}', {hours})->daily()->withoutOverlapping();"
+            for command in ("prune-failed", "prune-batches")
+            if missing(f"queue:{command}")
+        ]
+        retention.append("'failed_jobs_days' => (int) env('FAILED_JOBS_RETENTION_DAYS', 30),")
+    if horizon and missing("horizon:snapshot"):
+        tasks.append("Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping();")
+    if telescope and missing("telescope:prune"):
+        imports.append("use Laravel\\Telescope\\Console\\PruneCommand;\n")
+        tasks.append(
+            "\n// Telescope is a require-dev package: its command does not exist in production.\n"
+            "if (class_exists(PruneCommand::class)) {\n"
+            "    Schedule::command('telescope:prune', ['--hours' => config()->integer('retention.telescope_hours')])\n"
+            "        ->daily()->withoutOverlapping();\n"
+            "}"
+        )
+        retention.append("'telescope_hours' => (int) env('TELESCOPE_PRUNE_HOURS', 48),")
+
+    if not tasks:
+        return
+
+    new_imports = "".join(line for line in imports if line not in original)
+    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + new_imports, original, count=1)
+    if not count:
+        raise RuntimeError("Could not find a `use` statement in routes/console.php to extend.")
+    console_php.write_text(
+        patched.rstrip("\n")
+        + "\n\n// Housekeeping, run by the `scheduler` service. List it with `php artisan schedule:list`.\n"
+        + "\n".join(tasks)
+        + "\n"
+    )
+    if retention:
+        config = project_dir / "config" / "retention.php"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(_RETENTION_CONFIG_HEAD + "\n    " + "\n\n    ".join(retention) + "\n\n];\n")
+
+
+_CONFIG_ENV_RE = re.compile(r"""\benv\(\s*['"]([A-Z][A-Z0-9_]*)['"]""")
+_COMPOSE_VARIABLE_RE = re.compile(r"^  ([A-Z][A-Z0-9_]*):", re.MULTILINE)
+
+
+def _write_deploy_config_test(project_dir: Path, templates: list[TemplateSpec], context: dict) -> None:
+    """
+    Give the project a test that its Docker files and Laravel config still agree.
+
+    Both start out right, but people edit them by hand afterwards, and a variable
+    missing from the stacks or a wrong timeout fails silently. The variables the
+    stacks leave out today go on a list in the test, so that it starts green and
+    only a new one needs a decision.
+
+    Has to run once ``config/`` is final and before the Pest conversion.
+    """
+    stacks = [
+        _jinja_env.get_template(spec[0]).render({**context, **spec[2]})
+        for spec in templates
+        if spec[1] in ("docker-compose.stage.yml", "docker-compose.prod.yml")
+    ]
+    passed = [
+        set(_COMPOSE_VARIABLE_RE.findall(re.split(r"\n(?=\S)", stack.split("\nx-app-environment:", 1)[1], maxsplit=1)[0]))
+        for stack in stacks
+    ]
+    read: set[str] = set()
+    for config in sorted((project_dir / "config").glob("*.php")):
+        read.update(_CONFIG_ENV_RE.findall(re.sub(r"(?m)^\s*//.*$", "", config.read_text())))
+    accepted = ", ".join(f"'{name}'" for name in sorted(read - set.intersection(*passed)))
+
+    test = project_dir / "tests" / "Feature" / "Deploy" / "DeployConfigTest.php"
+    test.parent.mkdir(parents=True, exist_ok=True)
+    test.write_text(
+        _jinja_env.get_template("DeployConfigTest.php.j2").render(
+            queue=context["queue"],
+            horizon=context["horizon"],
+            retry_after=f"{'REDIS' if context['queue'] == 'redis' else 'DB'}_QUEUE_RETRY_AFTER",
+            accepted_lines=textwrap.wrap(f"{accepted}," if accepted else "", width=100),
+        )
+    )
+
+
 def _split_lines(text: str) -> list[str]:
     """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
     lines = re.split(r"\r?\n", text)
@@ -527,18 +1001,20 @@ def _merge_env(base: str, overrides: str) -> str:
     return "".join(f"{line}\n" for line in merged)
 
 
-def _gitignore_env_docker(project_dir: Path) -> None:
+def _gitignore(project_dir: Path, *names: str) -> None:
     """
-    Add ``.env.docker`` to the project's ``.gitignore``, unless it is listed already.
+    Add each of ``names`` to the project's ``.gitignore``, unless it is listed already.
 
-    It holds the generated ``APP_KEY``, which the starter kits' ``.gitignore`` does not cover.
+    For the env files that hold secrets and that the starter kits' ``.gitignore`` does not cover.
     """
     gitignore = project_dir / ".gitignore"
-    current = gitignore.read_text() if gitignore.exists() else ""
-    if any(line.strip() in (".env.docker", "/.env.docker") for line in current.splitlines()):
+    content = gitignore.read_text() if gitignore.exists() else ""
+    listed = {line.strip().removeprefix("/") for line in content.splitlines()}
+    missing = [name for name in names if name not in listed]
+    if not missing:
         return
-    separator = "" if not current or current.endswith("\n") else "\n"
-    gitignore.write_text(f"{current}{separator}.env.docker\n")
+    separator = "" if not content or content.endswith("\n") else "\n"
+    gitignore.write_text(content + separator + "".join(f"{name}\n" for name in missing))
 
 
 def _build_env() -> dict[str, str]:
@@ -559,15 +1035,42 @@ def _build_env() -> dict[str, str]:
     return env
 
 
+# When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``
+# hands it to the thread that runs the commands.
+_deadline: ContextVar[float | None] = ContextVar("generation_deadline", default=None)
+
+
+def _kill_tree(process: subprocess.Popen) -> None:
+    """Kill a command and every process that it started."""
+    with suppress(psutil.NoSuchProcess):
+        root = psutil.Process(process.pid)
+        root.suspend()  # it can't start another one meanwhile
+        for child in root.children(recursive=True):
+            with suppress(psutil.NoSuchProcess):
+                child.kill()
+        root.kill()
+    process.wait()
+
+
 def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: bool = True) -> None:
-    subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        check=check,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        timeout=timeout,
-    )
+    """
+    Run a command for at most ``timeout`` seconds, or until the generation's deadline.
+
+    Composer and npm start more processes, and all of them are killed when time is up.
+    They stay in the server's process group, so that Ctrl+C stops them too.
+    """
+    deadline = _deadline.get()
+    remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL)
+    try:
+        returncode = process.wait(timeout=remaining)
+    except BaseException:
+        _kill_tree(process)
+        raise
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
 
 
 # ---------------------------------------------------------------------------
@@ -617,12 +1120,15 @@ def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
 
 
 async def build_inertia_project_zip(
-    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec]
 ) -> io.BytesIO:
     """
     Scaffolds a complete Laravel + Inertia.js project on the server and returns
     a Docker-ready zip. See ``_build_inertia_project_zip_sync`` for the full flow.
+
+    Raises ``subprocess.TimeoutExpired`` when it takes longer than ``GENERATION_TIMEOUT``.
     """
+    _deadline.set(time.monotonic() + GENERATION_TIMEOUT)
     return await asyncio.to_thread(_build_inertia_project_zip_sync, context, templates)
 
 
@@ -632,7 +1138,7 @@ async def build_inertia_project_zip(
 
 
 def _build_inertia_project_zip_sync(
-    context: dict, templates: list[TemplateSpec] = INERTIA_SERVER_TEMPLATES
+    context: dict, templates: list[TemplateSpec]
 ) -> io.BytesIO:
     """
     Server-side project generation flow:
@@ -652,14 +1158,16 @@ def _build_inertia_project_zip_sync(
        ``_configure_telescope_dev_only`` so the ``--no-dev`` image still boots.
        If ``horizon`` is set, ``composer require laravel/horizon`` (same rule),
        ``package:discover`` and ``horizon:install``.
-    4. ``npm install`` — required before ``install:features`` because chisel's
+       If ``install_boost`` is set, ``composer require laravel/boost --dev``
+       (same rule), then ``package:discover``.
+    4. Patch ``vite.config`` and the application (fonts from npm, dev server
+       address, trusted proxies, root URL, ...), then ``npm install`` — required before ``install:features`` because chisel's
        ``apply`` callback runs ``npm run lint`` / ``npm run format``.
     5. ``php artisan install:features --no-interaction --answers=<json>`` —
        sculpts the project according to the requested auth features (default: none).
        For Pest, the remaining PHPUnit tests are then converted with
        ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
-    6. Read the generated APP_KEY; render and write Docker scaffold files, plus
-       the ``ci_provider`` pipeline (``CI_TEMPLATES``) when one is selected.
+    6. Read the generated APP_KEY; render and write Docker scaffold files.
     7. Merge the Docker settings (DB → Docker service hostnames, Redis, etc.) into
        the starter kit's ``.env``, write the result as ``.env`` and ``.env.docker``,
        and git-ignore ``.env.docker`` (it holds the ``APP_KEY``).
@@ -668,15 +1176,6 @@ def _build_inertia_project_zip_sync(
     """
     app_name = slugify_app_name(context["app_name"])
     env = _build_env()
-
-    # Optional: install laravel/boost globally
-    if context.get("install_boost"):
-        _run(
-            ["composer", "global", "require", "laravel/boost", "--dev", "--no-interaction", "-q"],
-            cwd="/tmp",
-            env=env,
-            timeout=180,
-        )
 
     package_ref = _starter_kit_ref(
         context["starter_kit"], context["auth_provider"], context["teams"]
@@ -832,17 +1331,49 @@ def _build_inertia_project_zip_sync(
                 env=env,
                 timeout=60,
             )
+            _configure_horizon_queues(project_dir, context.get("worker_queues", "default").split(","))
+
+        # ── 3e. Laravel Boost (dev only) ──────────────────────────────────────
+        # Only the package: ``boost:install`` configures the AI agents it finds on
+        # the machine it runs on, so the user runs it (see the generated README).
+        # Same ``--no-scripts`` rule as step 3.
+        if context.get("install_boost"):
+            _run(
+                ["composer", "require", "laravel/boost", "--dev", "--no-interaction", "--no-scripts"],
+                cwd=project_dir,
+                env=env,
+                timeout=180,
+            )
+            _run(
+                ["php", "artisan", "package:discover", "--ansi"],
+                cwd=project_dir,
+                env=env,
+                timeout=60,
+            )
 
         # ── 4. npm install (chisel apply callback needs node_modules) ─────────
-        # Strip remote Google/Bunny font imports first: laravel-vite-plugin
-        # self-hosts these by fetching them at build time, and this server
-        # has no network route to those font CDNs (see _strip_remote_font_imports).
-        _strip_remote_font_imports(project_dir)
+        # vite.config is patched first: chisel builds the assets in step 5, and the
+        # font packages it then needs are installed here.
+        font_packages = _use_npm_fonts(project_dir)
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
+        _configure_security_headers(project_dir)
+        _configure_stderr_log_stream(project_dir)
+        # Each of these two goes to the top of boot(), so the scheme ends up first.
+        _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
-        _run(["npm", "install"], cwd=project_dir, env=env, timeout=300)
+        if context.get("housekeeping"):
+            _schedule_housekeeping(
+                project_dir,
+                queue=context["queue"],
+                telescope=context["telescope"],
+                horizon=context["horizon"],
+            )
+        npm_install = ["npm", "install"]
+        if font_packages:
+            npm_install += ["--save-dev", *font_packages]
+        _run(npm_install, cwd=project_dir, env=env, timeout=300)
 
         # ── 5. Sculpt auth features via chisel ───────────────────────────────
         # Default: no features. Pass explicit list to select specific ones.
@@ -856,6 +1387,9 @@ def _build_inertia_project_zip_sync(
             env=env,
             timeout=300,
         )
+
+        # The config files are final now, and the Pest conversion comes next.
+        _write_deploy_config_test(project_dir, templates, {**context, "app_key": "", "app_slug": app_name})
 
         # ── 5b. Convert the kit's PHPUnit tests to Pest syntax ────────────────
         # Deliberately after chisel, as in ``laravel new --pest``: chisel prunes
@@ -896,9 +1430,7 @@ def _build_inertia_project_zip_sync(
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
         ctx = {**context, "app_key": app_key, "app_slug": app_name}
-        ci_template = CI_TEMPLATES.get(context.get("ci_provider", "none"))
-        to_render = [*templates, ci_template] if ci_template else templates
-        for template_path, dest_path, *extra in to_render:
+        for template_path, dest_path, *extra in templates:
             rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -912,7 +1444,8 @@ def _build_inertia_project_zip_sync(
         env_docker = _merge_env(kit_env, overrides)
         (project_dir / ".env.docker").write_text(env_docker)
         (project_dir / ".env").write_text(env_docker)  # ready for docker compose
-        _gitignore_env_docker(project_dir)
+        examples = [spec[1] for spec in templates if spec[1].startswith(".env.") and spec[1].endswith(".example")]
+        _gitignore(project_dir, ".env.docker", *(name.removesuffix(".example") for name in examples))
 
         # ── 8. Zip the project ────────────────────────────────────────────────
         _EXCLUDE_TOPS = {"vendor", "node_modules", ".git"}

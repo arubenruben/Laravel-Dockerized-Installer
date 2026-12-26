@@ -5,7 +5,7 @@ The generated ``.env`` gets ``APP_LOCALE`` and ``APP_FALLBACK_LOCALE`` set to it
 staging/production image has no ``.env``, so their Compose environment sets the same two
 variables as ``${APP_LOCALE:-<locale>}`` / ``${APP_FALLBACK_LOCALE:-<locale>}``: the
 generated locale wins over ``config/app.php``'s ``en`` default, and a deploy can still
-override it. The ``/v1`` flows do not take the option and keep Laravel's ``en``.
+override it. ``/v1/release`` does not take the option and keeps Laravel's ``en``.
 
 ``_run`` is replaced by a recorder (no Composer, PHP or npm needed). The tests that call
 ``docker compose config`` are skipped when the Compose plugin is not installed.
@@ -31,6 +31,11 @@ LOCALES = ["en", "pt", "pt_BR", "fil", "zh_CN", "de"]
 REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
+    "MAIL_HOST": "smtp.example.com",
+    "MAIL_PORT": "587",
+    "MAIL_USERNAME": "mail-user",
+    "MAIL_PASSWORD": "mail-secret",
+    "MAIL_FROM_ADDRESS": "app@example.com",
 }
 
 
@@ -191,12 +196,12 @@ def test_readme_shows_the_locale_in_the_configuration_table(client, locale):
     assert table.count("| Locale |") == 1
 
 
-# ── The /v1 flows are unchanged ──────────────────────────────────────────────
+# ── /v1/release is unchanged ──────────────────────────────────────────────
 
 
 def test_the_shared_env_template_adds_no_locale_without_one_in_the_context():
-    # `.env.docker.j2` is shared with the /v1 flows, which pass no `locale`: nothing is
-    # added for them, so Laravel's own `en` default stays in charge.
+    # `.env.docker.j2` is shared with /v1/release, which passes no `locale`: nothing is
+    # added for it, so Laravel's own `en` default stays in charge.
     template = installer_service._jinja_env.get_template(".env.docker.j2")
     context = {"app_name": "demo", "app_port": "8000", "db": "sqlite"}
 
@@ -204,21 +209,10 @@ def test_the_shared_env_template_adds_no_locale_without_one_in_the_context():
     assert "APP_LOCALE=pt\n" in template.render({**context, "locale": "pt"})
 
 
-@pytest.mark.parametrize("path", ["/v1/new-inertia", "/v1/release"])
-def test_v1_has_no_locale_parameter(client, path):
-    parameters = client.get("/openapi.json").json()["paths"][path]["get"]["parameters"]
+def test_v1_has_no_locale_parameter(client):
+    parameters = client.get("/openapi.json").json()["paths"]["/v1/release"]["get"]["parameters"]
 
     assert "locale" not in {p["name"] for p in parameters}
-
-
-def test_v1_output_has_no_locale_and_a_locale_param_is_ignored(client):
-    for params in ({}, {"locale": "pt"}):
-        response = client.get("/v1/new-inertia", params={"app_name": "demo", **params})
-        assert response.status_code == 200, response.text
-        archive = zipfile.ZipFile(io.BytesIO(response.content))
-
-        for name in (".env", ".env.docker", "docker-compose.yml"):
-            assert "LOCALE" not in _text(archive, name), (params, name)
 
 
 # ── Real `docker compose config` ─────────────────────────────────────────────

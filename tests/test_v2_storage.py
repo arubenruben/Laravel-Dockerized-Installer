@@ -26,7 +26,7 @@ from main import app
 from services import installer_service
 
 ROOT = "demo/"
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["database", "redis"]  # the ones with a worker
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
@@ -142,7 +142,7 @@ def test_the_sqlite_mount_is_a_new_subdirectory_so_it_does_not_hide_the_migratio
     assert str(Path(compose["x-app-environment"]["DB_DATABASE"]).parent) == SQLITE_MOUNT
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres"])
+@pytest.mark.parametrize("db", ["postgres", "mariadb", "mysql"])
 @pytest.mark.parametrize("stack", STACKS)
 def test_server_databases_keep_their_own_volume_and_no_sqlite_one(client, stack, db):
     compose = _compose(_get_project(client, db=db), stack)
@@ -275,7 +275,7 @@ def test_sqlite_boot_without_db_database_uses_laravels_default_path(client, tmp_
     assert "chown www-data:www-data database database/database.sqlite" in result.stdout.splitlines()
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres"])
+@pytest.mark.parametrize("db", ["postgres", "mariadb", "mysql"])
 def test_server_database_boot_leaves_no_sqlite_file_behind(client, tmp_path, db):
     result = _boot(client, tmp_path, db=db, env={"DB_DATABASE": "laravel"})
 

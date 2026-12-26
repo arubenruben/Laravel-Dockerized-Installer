@@ -22,7 +22,7 @@ from main import app
 from services import installer_service
 
 ROOT = "demo/"
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 ALL_STACKS = ["docker-compose.yml", *STACKS]
 
@@ -220,7 +220,7 @@ def test_dev_worker_without_horizon_still_listens(client):
         "command"
     ]
 
-    assert "exec php artisan queue:listen --tries=1 --timeout=0" in command
+    assert "exec php artisan queue:listen --queue=default --tries=1 --timeout=0" in command
     assert "horizon" not in command
 
 
@@ -267,7 +267,7 @@ def test_stack_worker_keeps_its_wiring_and_grace_period(client, stack):
 def test_stack_without_horizon_keeps_queue_work(client, stack):
     command = _compose(_get_project(client, horizon="false"), stack)["services"]["worker"]["command"]
 
-    assert command[-4:] == ["queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
+    assert command[4:6] == ["queue:work", "--queue=default"]
     assert not any("horizon" in part for part in command)
 
 

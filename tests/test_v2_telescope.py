@@ -434,13 +434,6 @@ def test_unpatchable_project_fails_with_a_500_instead_of_a_broken_zip(client, ca
     assert response.status_code == 500
 
 
-def test_v1_never_installs_telescope(client, calls):
-    response = client.get("/v1/new-inertia", params={"app_name": "demo", "db": "sqlite"})
-
-    assert response.status_code == 200, response.text
-    assert not _telescope_calls(calls)
-
-
 # ── README ───────────────────────────────────────────────────────────────────
 
 

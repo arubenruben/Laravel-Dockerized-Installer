@@ -25,7 +25,7 @@ from main import app
 from services import installer_service
 
 ROOT = "demo/"
-DBS = ["mysql", "postgres", "sqlite"]
+DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 QUEUES = ["database", "redis"]  # the ones with a worker
 ALL_QUEUES = [*QUEUES, "sync"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
@@ -63,8 +63,8 @@ def client(calls):
     return TestClient(app)
 
 
-def _get_project(client: TestClient, version: str = "v2", **params) -> zipfile.ZipFile:
-    response = client.get(f"/{version}/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
+def _get_project(client: TestClient, **params) -> zipfile.ZipFile:
+    response = client.get("/v2/new-inertia", params={"app_name": "demo", "db": "sqlite", **params})
     assert response.status_code == 200, response.text
     return zipfile.ZipFile(io.BytesIO(response.content))
 
@@ -141,7 +141,7 @@ def test_dev_worker_waits_for_vendor_then_listens(client):
     command = _compose(_get_project(client), "docker-compose.yml")["services"]["worker"]["command"]
 
     assert "until [ -f vendor/autoload.php ]" in command
-    assert "exec php artisan queue:listen --tries=1 --timeout=0" in command
+    assert "exec php artisan queue:listen --queue=default --tries=1 --timeout=0" in command
     assert command.index("vendor/autoload.php") < command.index("queue:listen")
 
 
@@ -168,7 +168,7 @@ def test_dev_redis_queue_adds_a_healthy_redis_the_app_waits_for(client, db):
     }
 
 
-@pytest.mark.parametrize("db", ["mysql", "postgres"])
+@pytest.mark.parametrize("db", ["postgres", "mariadb", "mysql"])
 def test_dev_app_still_waits_for_the_database(client, db):
     services = _compose(_get_project(client, db=db, queue="redis"), "docker-compose.yml")["services"]
 
@@ -211,9 +211,12 @@ def test_stack_worker_runs_queue_work_through_the_entrypoint_worker_mode(client,
         "php",
         "artisan",
         "queue:work",
+        "--queue=default",
         "--sleep=3",
         "--tries=3",
         "--max-time=3600",
+        "--timeout=${WORKER_TIMEOUT:-60}",
+        "--memory=${WORKER_MEMORY:-128}",
     ]
 
 
@@ -290,7 +293,7 @@ def test_sync_has_no_worker_and_no_redis_in_any_stack(client, stack, db):
     archive = _get_project(client, db=db, queue="sync")
     compose = _compose(archive, stack)
 
-    assert set(compose["services"]) <= {"app", "vite", "db"}
+    assert set(compose["services"]) <= {"app", "vite", "db", "scheduler"}
     assert compose["services"]["app"]["environment"]["QUEUE_CONNECTION"] == "sync"
     text = archive.read(ROOT + stack).decode()
     for leftover in ("worker", "redis", "REDIS", "WORKER_STOP_GRACE_PERIOD"):
@@ -407,14 +410,6 @@ def test_env_docker_backup_matches_env(client, queue):
     archive = _get_project(client, queue=queue)
 
     assert archive.read(ROOT + ".env") == archive.read(ROOT + ".env.docker")
-
-
-def test_v1_inertia_keeps_the_sync_queue(client):
-    """/v1 ships no worker, so jobs must keep running inline."""
-    env = _env_file(_get_project(client, version="v1"))
-
-    assert env["QUEUE_CONNECTION"] == "sync"
-    assert not any(key.startswith("REDIS_") for key in env)
 
 
 # ── Project generation ───────────────────────────────────────────────────────
