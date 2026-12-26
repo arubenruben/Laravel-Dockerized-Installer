@@ -58,6 +58,8 @@
 # mode") can drop them with an override file; the README shows one.
 name: {{ app_slug }}-{{ env_suffix }}
 
+{# Service names are not unique on a shared network, so `app` uses aliases of its own there. #}
+{%- set own = app_slug ~ '-' ~ env_suffix ~ '-' if proxy_network else '' -%}
 {% set app_name_default = '${APP_NAME:-' ~ (app_name | compose_default) ~ '}' %}
 x-app-image: &app-image
   image: ${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}
@@ -100,14 +102,20 @@ x-app-environment: &app-environment
   APP_FALLBACK_LOCALE: ${APP_FALLBACK_LOCALE:-{{ locale }}}
 {% if db == 'mysql' %}
   DB_CONNECTION: mysql
-  DB_HOST: db
+{%- if proxy_network %}
+  # Not `db`: `app` could reach the `db` of another stack on the `{{ proxy_network }}` network.
+{%- endif %}
+  DB_HOST: {{ own }}db
   DB_PORT: 3306
   DB_DATABASE: laravel
   DB_USERNAME: laravel
   DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set}
 {% elif db == 'postgres' %}
   DB_CONNECTION: pgsql
-  DB_HOST: db
+{%- if proxy_network %}
+  # Not `db`: `app` could reach the `db` of another stack on the `{{ proxy_network }}` network.
+{%- endif %}
+  DB_HOST: {{ own }}db
   DB_PORT: 5432
   DB_DATABASE: laravel
   DB_USERNAME: laravel
@@ -128,7 +136,10 @@ x-app-environment: &app-environment
 {% endif %}
 {% if queue == 'redis' %}
   REDIS_CLIENT: predis
-  REDIS_HOST: redis
+{%- if proxy_network %}
+  # Not `redis`: `app` could reach the `redis` of another stack on the `{{ proxy_network }}` network.
+{%- endif %}
+  REDIS_HOST: {{ own }}redis
   REDIS_PORT: 6379
   REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
 {% endif %}
@@ -296,6 +307,12 @@ services:
   db:
     <<: *service-defaults
     image: mysql:8.0
+{%- if proxy_network %}
+    networks:
+      default:
+        aliases:
+          - {{ own }}db
+{%- endif %}
     environment:
       MYSQL_DATABASE: laravel
       MYSQL_USER: laravel
@@ -322,6 +339,12 @@ services:
   db:
     <<: *service-defaults
     image: postgres:16-alpine
+{%- if proxy_network %}
+    networks:
+      default:
+        aliases:
+          - {{ own }}db
+{%- endif %}
     environment:
       POSTGRES_DB: laravel
       POSTGRES_USER: laravel
@@ -348,6 +371,12 @@ services:
   redis:
     <<: *service-defaults
     image: redis:7-alpine
+{%- if proxy_network %}
+    networks:
+      default:
+        aliases:
+          - {{ own }}redis
+{%- endif %}
     command: ["sh", "-c", "redis-server --requirepass \"$$REDIS_PASSWORD\" --save 60 1 --appendonly yes"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}

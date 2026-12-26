@@ -90,6 +90,36 @@ def test_valid_network_names_are_accepted(client, value):
     assert _compose(archive, "docker-compose.prod.yml")["networks"]["proxy"]["name"] == value
 
 
+@pytest.mark.parametrize("stack", STACKS)
+def test_the_longest_app_name_gives_valid_host_names(client, stack):
+    archive = _get_project(client, app_name="x" * 51, proxy_network="proxy-net", db="mysql", queue="redis")
+
+    services = _compose(archive, stack)["services"]
+    aliases = [
+        alias
+        for service in services.values()
+        if isinstance(service.get("networks"), dict)
+        for network in service["networks"].values()
+        for alias in (network or {}).get("aliases", [])
+    ]
+    assert len(aliases) == 3  # app, db and redis
+    # One part of a host name holds at most 63 characters; the resolver refuses longer ones.
+    assert max(map(len, aliases)) <= 63
+
+
+# The limit is on the slug: "é!" becomes a single "-", which makes 52 characters again.
+@pytest.mark.parametrize("app_name", ["x" * 52, "x" * 50 + "é!x"])
+def test_a_longer_app_name_is_rejected(client, app_name):
+    response = client.get("/v2/new-inertia", params={"app_name": app_name, "proxy_network": "proxy-net"})
+
+    assert response.status_code == 422
+    assert "app_name is too long for proxy_network" in response.json()["detail"]
+
+
+def test_a_long_app_name_is_fine_without_a_proxy_network(client):
+    assert _get_project(client, app_name="x" * 52).namelist()
+
+
 def test_the_parameter_is_optional_and_documented(client):
     parameters = client.get("/openapi.json").json()["paths"]["/v2/new-inertia"]["get"]["parameters"]
     proxy_network = next(p for p in parameters if p["name"] == "proxy_network")
@@ -127,8 +157,43 @@ def test_every_other_service_stays_on_the_default_network_only(client, stack, db
 
     for name, service in services.items():
         if name != "app":
-            assert "networks" not in service, name
+            assert set(service.get("networks", {})) <= {"default"}, name
             assert "ports" not in service, name
+
+
+@pytest.mark.parametrize("db", DBS)
+@pytest.mark.parametrize("queue", QUEUES)
+@pytest.mark.parametrize("stack", STACKS)
+def test_app_calls_its_own_database_and_redis_by_a_name_no_other_stack_has(client, stack, db, queue):
+    compose = _compose(_get_project(client, db=db, queue=queue, proxy_network="proxy-net"), stack)
+    environment, services = compose["x-app-environment"], compose["services"]
+
+    for service, variable in (("db", "DB_HOST"), ("redis", "REDIS_HOST")):
+        assert (service in services) == (variable in environment)
+        if service in services:
+            alias = f"{ALIAS[stack]}-{service}"
+            assert environment[variable] == alias
+            assert services[service]["networks"] == {"default": {"aliases": [alias]}}
+
+
+@pytest.mark.parametrize("stack", STACKS)
+def test_without_a_proxy_network_the_service_names_are_used(client, stack):
+    compose = _compose(_get_project(client, db="mysql", queue="redis"), stack)
+
+    assert compose["x-app-environment"]["DB_HOST"] == "db"
+    assert compose["x-app-environment"]["REDIS_HOST"] == "redis"
+    assert all("networks" not in service for service in compose["services"].values())
+
+
+@pytest.mark.parametrize(
+    "params, mentioned",
+    [({"db": "mysql"}, ["`DB_HOST`"]), ({"queue": "redis"}, ["`REDIS_HOST`"]), ({"db": "mysql", "queue": "redis"}, ["`DB_HOST`", "`REDIS_HOST`"]), ({}, [])],
+)
+def test_the_readme_says_how_app_finds_its_services(client, params, mentioned):
+    readme = _text(_get_project(client, proxy_network="proxy-net", **params), "README.md")
+    paragraph = next(line for line in readme.splitlines() if line.startswith("For the same reason `app` does not call"))
+
+    assert [name for name in ("`DB_HOST`", "`REDIS_HOST`") if name in paragraph] == mentioned
 
 
 def test_the_stacks_use_different_aliases_on_the_same_external_network(client):
