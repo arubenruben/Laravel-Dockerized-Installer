@@ -28,6 +28,20 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 """
 
+# The same file in the ``teams`` variants, which schedule a task of their own.
+TEAMS_CONSOLE_PHP = """<?php
+
+use App\\Models\\TeamInvitation;
+use Illuminate\\Support\\Facades\\Schedule;
+
+Schedule::call(function () {
+    TeamInvitation::query()
+        ->whereNotNull('expires_at')
+        ->where('expires_at', '<', now())
+        ->delete();
+})->daily()->description('Delete expired team invitations');
+"""
+
 
 @pytest.fixture
 def client(monkeypatch):
@@ -111,6 +125,23 @@ def test_docker_compose_accepts_the_stacks(client, tmp_path, params):
 # ── The housekeeping ─────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("queue", ["sync", "database", "redis"])
+def test_housekeeping_is_off_by_default(client, queue):
+    files = _files(client, queue=queue, telescope="true")
+
+    assert files["routes/console.php"] == CONSOLE_PHP
+    assert "config/retention.php" not in files
+    for stack in DEPLOY_STACKS:
+        assert "FAILED_JOBS_RETENTION_DAYS" not in files[stack]
+
+
+def test_housekeeping_needs_the_scheduler(client):
+    response = client.get("/v2/new-inertia", params={"housekeeping": "true", "scheduler": "false"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "housekeeping=true requires scheduler=true."
+
+
 @pytest.mark.parametrize(
     "params, commands",
     [
@@ -123,7 +154,7 @@ def test_docker_compose_accepts_the_stacks(client, tmp_path, params):
     ],
 )
 def test_the_tasks_follow_the_options(client, params, commands):
-    console = _files(client, **params)["routes/console.php"]
+    console = _files(client, housekeeping="true", **params)["routes/console.php"]
 
     assert console.startswith(CONSOLE_PHP.split("Artisan::command")[0].rstrip("\n"))
     assert installer_service.re.findall(r"Schedule::command\('([\w:-]+)'", console) == commands
@@ -131,7 +162,7 @@ def test_the_tasks_follow_the_options(client, params, commands):
 
 
 def test_telescope_is_only_pruned_where_it_is_installed(client):
-    console = _files(client, telescope="true")["routes/console.php"]
+    console = _files(client, housekeeping="true", telescope="true")["routes/console.php"]
 
     guard = console.index("if (class_exists(PruneCommand::class)) {")
     assert guard < console.index("telescope:prune")
@@ -139,30 +170,57 @@ def test_telescope_is_only_pruned_where_it_is_installed(client):
 
 
 def test_the_retention_periods_come_from_the_environment(client):
-    files = _files(client, telescope="true")
+    files = _files(client, housekeeping="true", telescope="true")
 
     assert "env('FAILED_JOBS_RETENTION_DAYS', 30)" in files["config/retention.php"]
     assert "env('TELESCOPE_PRUNE_HOURS', 48)" in files["config/retention.php"]
     for stack in DEPLOY_STACKS:
         environment = yaml.safe_load(files[stack])["x-app-environment"]
         assert environment["FAILED_JOBS_RETENTION_DAYS"] == "${FAILED_JOBS_RETENTION_DAYS:-30}"
-    assert "config/retention.php" not in _files(client, queue="sync")
+    assert "config/retention.php" not in _files(client, housekeeping="true", queue="sync")
 
 
-def test_an_existing_schedule_is_left_alone(tmp_path):
-    (tmp_path / "routes").mkdir()
-    console = tmp_path / "routes" / "console.php"
-    console.write_text(CONSOLE_PHP + "\nSchedule::command('report:send')->daily();\n")
-    before = console.read_text()
+def _schedule(tmp_path, console: str) -> str:
+    (tmp_path / "routes").mkdir(exist_ok=True)
+    (tmp_path / "routes" / "console.php").write_text(console)
+    installer_service._schedule_housekeeping(tmp_path, queue="redis", telescope=True, horizon=True)
+    return (tmp_path / "routes" / "console.php").read_text()
 
-    installer_service._schedule_housekeeping(tmp_path, queue="database", telescope=False, horizon=False)
 
-    assert console.read_text() == before
+def test_the_schedule_of_the_teams_kits_is_kept_and_extended(tmp_path):
+    console = _schedule(tmp_path, TEAMS_CONSOLE_PHP)
+
+    assert TEAMS_CONSOLE_PHP.split("\n\n", 2)[2].rstrip("\n") in console
+    assert installer_service.re.findall(r"Schedule::command\('([\w:-]+)'", console) == [
+        "model:prune", "queue:prune-failed", "queue:prune-batches", "horizon:snapshot", "telescope:prune",
+    ]
+    # Importing a class twice is a fatal error in PHP.
+    assert console.count("use Illuminate\\Support\\Facades\\Schedule;") == 1
+    assert "use Laravel\\Telescope\\Console\\PruneCommand;" in console
+    assert (tmp_path / "config" / "retention.php").is_file()
+
+
+def test_a_command_that_is_already_scheduled_is_not_added_again(tmp_path):
+    once = _schedule(tmp_path, CONSOLE_PHP)
+
+    assert _schedule(tmp_path, once) == once
 
 
 @pytest.mark.parametrize("queue, listed", [("sync", False), ("database", True)])
 def test_the_readme_lists_the_tasks(client, queue, listed):
-    section = _files(client, queue=queue)["README.md"].split("\n## Scheduled tasks\n")[1].split("\n## ")[0]
+    section = _files(client, queue=queue, housekeeping="true")["README.md"].split("\n## Scheduled tasks\n")[1].split("\n## ")[0]
 
     assert "schedule:list" in section and "`model:prune`" in section
     assert ("queue:prune-failed" in section) == listed
+
+
+@pytest.mark.parametrize("params", [{"queue": "sync"}, {"queue": "database"}, {"queue": "redis", "horizon": "true"}])
+def test_without_housekeeping_the_readme_lists_no_tasks(client, params):
+    readme = _files(client, **params)["README.md"]
+    section = readme.split("\n## Scheduled tasks\n")[1].split("\n## ")[0]
+
+    assert "schedule:list" in section and "| Task |" not in section
+    assert "\n\n```bash\n" in section and "\n\n\n```bash" not in section
+    assert "FAILED_JOBS_RETENTION_DAYS" not in readme
+    assert ("failed jobs stay in the database" in section) == (params["queue"] != "sync")
+    assert ("horizon:snapshot" in section) == ("horizon" in params)

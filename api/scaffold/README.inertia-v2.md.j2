@@ -33,7 +33,7 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit, FastCGI header buffers and request log |
-| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit` request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
+| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
 | `docker/php/fpm.conf` | php-fpm settings (leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
 | `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
@@ -89,12 +89,12 @@ docker compose exec worker php artisan horizon:terminate
 
 ### Environment variables in development
 
-A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. Any other variable of `.env` applies from the next request{% if queue != 'sync' %}; restart the worker (`docker compose restart worker`) for it to see the change{% endif %}.
+A variable set in `docker-compose.yml` (`environment:`) wins over the same variable in `.env`, for web requests{% if queue != 'sync' %}, the worker{% endif %}{% if scheduler %}, scheduled tasks{% endif %} and `docker compose exec app php artisan …` alike. Change it there and run `docker compose up -d`. After changing any other variable in `.env`, run `docker compose restart app{% for service in background %} {{ service }}{% endfor %}`: {% if background %}the running containers keep the values they{% else %}the running server keeps the values it{% endif %} started with.
 {%- if db != 'sqlite' %}
 
 ### The database from your machine
 
-A database client on this machine connects to `127.0.0.1`, port {{ 3306 if db == 'mysql' else 5432 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 3307 if db == 'mysql' else 5433 }}` in `.env`, then `docker compose up -d`.
+A database client on this machine connects to `127.0.0.1`, port {{ 5432 if db == 'postgres' else 3306 }}, database and user `laravel`, password `secret`. Other machines on your network cannot connect. If the port is taken, choose another one: `DB_HOST_PORT={{ 5433 if db == 'postgres' else 3307 }}` in `.env`, then `docker compose up -d`.
 {%- endif %}
 
 ## Queue
@@ -137,7 +137,7 @@ Jobs are stored in the `jobs` table, created by the starter kit's migration. To 
 
 **Queues.** The worker processes {% if ',' in worker_queues %}these queues{% if not horizon %}, in priority order{% endif %}: `{{ worker_queues | replace(',', '`, `') }}`. {% if horizon %}Horizon divides its processes between them by workload (`balance` in `config/horizon.php`), so their order is not a strict priority{% else %}A queue is only read while the ones before it are empty{% endif %}{% else %}only the `{{ worker_queues }}` queue{% endif %}. A job sent to any other queue (`->onQueue('…')`) waits until a worker processes it, so when you add a queue, add it to {% if horizon %}`queue` in `config/horizon.php`{% else %}`--queue` in the `worker` command of each Compose file{% endif %}.
 
-**Scaling.** {% if horizon %}Horizon starts and stops its own worker processes: set `maxProcesses` in `config/horizon.php`, not the number of `worker` containers.{% else %}`QUEUE_WORKERS=3` runs three `worker` containers in staging or production. Each processes one job at a time, so the order in which jobs finish is no longer guaranteed. The CPU and memory limits apply to each container.{% endif %}
+**Scaling.** {% if horizon %}Horizon starts and stops its own worker processes: set `maxProcesses` in `config/horizon.php`, not the number of `worker` containers.{% else %}`QUEUE_WORKERS=3` runs three `worker` containers in staging or production. Each processes one job at a time, so the order in which jobs finish is no longer guaranteed. The CPU and memory limits apply to each container.{% if db == 'sqlite' %} SQLite allows one write at a time, so several workers can run into "database is locked" errors: keep `QUEUE_WORKERS` at 1, or use MySQL or Postgres.{% endif %}{% endif %}
 
 **Long jobs.** Three limits have to stay in this order: job timeout < `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER` and job timeout < `WORKER_STOP_GRACE_PERIOD`. Raise the last two before {% if horizon %}`timeout` in `config/horizon.php`{% else %}`WORKER_TIMEOUT`{% endif %}.
 {%- endif %}
@@ -145,7 +145,8 @@ Jobs are stored in the `jobs` table, created by the starter kit's migration. To 
 
 ## Scheduled tasks
 
-The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due. The project comes with housekeeping for tables that otherwise grow forever:
+The `scheduler` service of every stack runs `php artisan schedule:work`, which runs the tasks in `routes/console.php` when they are due.
+{%- if housekeeping %} The project comes with housekeeping for tables that otherwise grow forever:
 
 | Task | When | Purpose |
 |---|---|---|
@@ -158,6 +159,10 @@ The `scheduler` service of every stack runs `php artisan schedule:work`, which r
 {% endif -%}
 {% if horizon -%}
 | `horizon:snapshot` | every five minutes | Fills the metrics graphs of the Horizon dashboard |
+{% endif -%}
+{% elif queue != 'sync' %} No housekeeping is scheduled, so failed jobs stay in the database until you delete them (`php artisan queue:prune-failed`)
+{%- if horizon %} and the metrics graphs of the Horizon dashboard stay empty (they need `horizon:snapshot` every five minutes){% endif %}. Add the tasks you want to `routes/console.php`.
+{% else %}
 {% endif %}
 ```bash
 # the tasks and when each runs next
@@ -187,7 +192,7 @@ If a job can run longer than 60 s, raise `timeout` for its supervisor in `config
 
 ## Laravel Boost
 
-[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so run its installer once, with the containers running, and pick them:
+[Laravel Boost](https://laravel.com/docs/boost) (`require-dev`) gives AI coding agents guidelines, skills and an MCP server for this project. It sets up the agents you use, so every developer runs its installer once in their own clone, with the containers running, and picks theirs. The files it creates are git-ignored, so they don't reach the rest of the team:
 
 ```bash
 docker compose exec app php artisan boost:install
@@ -216,7 +221,7 @@ cp .env.prod.example .env.prod
 # print the resolved Compose file, to check which values Compose picked up
 docker compose --env-file .env.prod -f docker-compose.prod.yml config
 
-docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d{% if ci_provider == 'none' %} --build{% endif %}
 ```
 
 Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `down` included, so pass the same `--env-file` to all of them (or export the variables); without it they stop at the first required variable that is missing. `config` also prints your secrets, so do not paste its output anywhere. In an env file a `$` in a value starts a placeholder: single-quote the value (`MAIL_PASSWORD='pa$ss'`) or write `$$`.
@@ -232,9 +237,10 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` (staging: `debug`) | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
+| `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
-| `DB_ROOT_PASSWORD` | first deploy | — | Password of the MySQL `root` user, set when the database is created. Without it the first deploy stops with MySQL's message "Database is uninitialized and password option is not specified". Remove it afterwards: nothing uses it |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
+{% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
@@ -247,42 +253,44 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% endif %}{% if not proxy_network %}| `APP_PORT` | no | `8000` (production), `8001` (staging) | Host port that `app` is published on |
 {% endif %}{% if queue != 'sync' %}| `WORKER_STOP_GRACE_PERIOD` | no | `90s` | How long a deploy waits for the running job to finish; see [Queue](#queue) |
 | `{{ 'REDIS' if queue == 'redis' else 'DB' }}_QUEUE_RETRY_AFTER`{% if not horizon %}, `QUEUE_WORKERS`, `WORKER_TIMEOUT`, `WORKER_MEMORY`{% endif %} | no | `90`{% if not horizon %}, `1`, `60`, `128`{% endif %} | Queue retries{% if not horizon %}, number of workers and their limits{% endif %}; see [Queue](#queue) |
-{% endif %}{% if scheduler and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
+{% endif %}{% if housekeeping and queue != 'sync' %}| `FAILED_JOBS_RETENTION_DAYS` | no | `30` | Days that failed jobs and finished batches are kept; see [Scheduled tasks](#scheduled-tasks) |
 {% endif %}| `<PREFIX>CPU_LIMIT`, `<PREFIX>MEM_LIMIT`, `<PREFIX>CPU_RESERVATION`, `<PREFIX>MEM_RESERVATION` | no | per service | CPU and memory limits and reservations; see [Resource limits](#resource-limits) |
 
 Everything that is not required has a default. `.env.prod.example` and `.env.stage.example` list all these variables, with the secrets apart from the settings: use them as the checklist for the stack's environment variables in Portainer, or as the start of an env file. Keep the filled-in file on the deploy host or in your secret store, not in the repository.
 
 ### Email
 
-The app emails password-reset links and, depending on its options, verification links and codes. Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
+The app emails password-reset links and, depending on its options, verification links and codes. Production therefore does not start without a mail server: `docker compose` names the first `MAIL_*` variable that is missing. The port depends on the provider, usually `587` (STARTTLS) or `465` (SMTPS). Leave `MAIL_SCHEME` unset, and the port decides; if you set it, it must match the port (`smtps` with `465`). Laravel accepts only `smtp` and `smtps` there, not the `tls` of the old `MAIL_ENCRYPTION`. For a mail server without a login, set `MAIL_USERNAME` and `MAIL_PASSWORD` to `null`. If you use another mailer from `config/mail.php`, set `MAIL_MAILER` to it and give the variables it does not use any value.
 
 Staging writes emails to the log instead, at level `debug`: read them with `docker compose -f docker-compose.stage.yml logs app{% if queue != 'sync' %} worker{% endif %}`. To see them as a user would, point `MAIL_*` to a sandbox inbox, such as Mailtrap or a Mailpit container, and set `MAIL_MAILER=smtp`.
 
 ### Deploying
 
-Two ways to deploy (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
+{% if ci_provider == 'none' %}Two ways to deploy{% else %}Deploy an image that CI pushed{% endif %} (add `--env-file <path>` to each command, as described under [Configuration](#configuration)):
 
 ```bash
-# build the image on the host
-{% if ci_provider != 'none' %}IMAGE_TAG=local {% endif %}docker compose -f docker-compose.prod.yml up -d --build
+{% if ci_provider == 'none' %}# build the image on the host
+docker compose -f docker-compose.prod.yml up -d --build
 
 # or use an image pushed by CI
-export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
+{% endif %}export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
 docker compose -f docker-compose.prod.yml pull
 docker compose -f docker-compose.prod.yml up -d --no-build
 ```
 
 {% if ci_provider == 'none' %}The image is `${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}`, i.e. `{{ app_slug }}:latest` when neither variable is set. Keep both set (exported, or in the env file) for every command that starts containers: with only `pull` given them, `up` would look for `{{ app_slug }}:latest`.{% else %}`IMAGE_TAG` has no default, so `docker compose` stops when it is missing: what runs is always a choice, and the same tag gives the same code on every host. Use the tag of one commit (`{{ 'sha-<short sha>' if ci_provider == 'github' else '<short sha>' }}`), not one that moves to a newer image, such as `latest`, `stable` or a branch name. Keep `APP_IMAGE` and `IMAGE_TAG` set (exported, or in the env file) for every command.{% endif %}
-{%- if background %} `app` is the only service that builds or pulls the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`), so only one build ever runs.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
+{%- if background %} `app` is the only service that {{ 'builds or pulls' if ci_provider == 'none' else 'pulls' }} the image; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} it (`pull_policy: never`){{ ', so only one build ever runs' if ci_provider == 'none' }}.{% endif %} To update, run the same commands with the new `IMAGE_TAG`; to roll back, deploy the previous tag again.
 {%- if ci_provider != 'none' %} The generated pipeline pushes such images; its tags are listed under [CI pipeline](#ci-pipeline).{% else %} Regenerate the project with `ci_provider=github` or `ci_provider=gitlab` to get a pipeline that builds and pushes the image.{% endif %}
 
-{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
+{% if ci_provider != 'none' %}These stacks never build the image. Compose would do so whenever it cannot find the tag, and run the code on the host under the name of another commit; here a mistyped tag or a missing `APP_IMAGE` stops the deploy with an error. To try an image that CI did not build, build it yourself with `docker build -t {{ app_slug }}:local .` and deploy it with `IMAGE_TAG=local` and without `APP_IMAGE` or `pull`.
+
+{% endif %}{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
 
 ### Deploying with Portainer
 
-Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path (or paste the file), and add the variables under *Environment variables*. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
+Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path{% if ci_provider != 'none' %} (or paste the file){% else %} (pasting the file does not work: the stack builds the image from the repository){% endif %}, and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
 
-- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`{% if db == 'mysql' %}, and `DB_ROOT_PASSWORD` for the first deploy only: remove it once the database is up, and set it again only if you recreate the volume{% endif %}.
+- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
 - **Settings:** `APP_URL`{% if ci_provider != 'none' %}, `IMAGE_TAG`, `APP_IMAGE`{% endif %}, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, and any optional variable you want to change.
 
 Never add:
@@ -292,9 +300,9 @@ Never add:
 
 If someone may have read the variables, replace the secrets:
 
-- `APP_KEY`: move the old key to `APP_PREVIOUS_KEYS` and set a new one. Sessions and encrypted data stay readable. Remove the old key once nothing encrypted with it is left.
+- `APP_KEY`: move the old key to `APP_PREVIOUS_KEYS` and set a new one. Sessions and encrypted data stay readable. Remove the old key once nothing encrypted with it is left, such as the secrets of users with two-factor authentication: without it those users cannot log in.
 {%- if db != 'sqlite' %}
-- `DB_PASSWORD`: change it in the database (`ALTER USER{% if db == 'mysql' %} 'laravel'@'%' IDENTIFIED BY '…'{% else %} laravel PASSWORD '…'{% endif %}`), then in Portainer, and redeploy. The variable alone only sets it in a new, empty volume.
+- `DB_PASSWORD`: change it in the database (as `laravel`: `{% if db == 'mysql' %}ALTER USER 'laravel'@'%' IDENTIFIED BY '…'{% elif db == 'mariadb' %}SET PASSWORD = PASSWORD('…'){% else %}ALTER USER laravel PASSWORD '…'{% endif %}`), then in Portainer, and redeploy. The variable alone only sets it in a new, empty volume.
 {%- endif %}
 {%- if queue == 'redis' %}
 - `REDIS_PASSWORD`: change it in Portainer and redeploy.
@@ -305,7 +313,7 @@ If someone may have read the variables, replace the secrets:
 
 `app` migrates the database on every start (`docker/prod.entrypoint.sh` {% if db != 'sqlite' %}waits until the database accepts connections, then {% endif %}runs `php artisan migrate --force` once, as `www-data`), so a deploy applies new migrations by itself{% if background %}, and `{{ background | join('` and `') }}` {{ 'start' if background | length > 1 else 'starts' }} once `app` is healthy{% endif %}.
 
-If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ 'MySQL' if db == 'mysql' else 'SQLite' }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
+If a migration fails, the container exits with the migration's error and Docker starts it again (`restart: unless-stopped`), so the same migration runs once per restart.{% if db != 'postgres' %} {{ {'mysql': 'MySQL', 'mariadb': 'MariaDB', 'sqlite': 'SQLite'}[db] }} does not undo what a migration did before it failed, so later runs can stop earlier, on an error such as "table already exists".{% endif %} Look for the **first** failure in `docker compose logs app`: that is the one to fix. The dev stack behaves the same way.
 
 Nothing else runs for you: seeding, creating the first admin user and similar one-off tasks are yours to run once the stack is up, against the running container:
 
@@ -385,6 +393,8 @@ For the same reason `app` does not call its own services by a plain name such as
 
 Have the proxy send `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-For` (most do by default). The app trusts them (`trustProxies` in `bootstrap/app.php`), so it sees the real client IP and scheme. It believes them only from the addresses in `config/trustedproxy.php`, which by default are the private and loopback ranges: that covers the proxy on this network, but also every other container on it, so only attach containers you trust. If your proxy connects from a public address, or to accept only the proxy's own address, set `TRUSTED_PROXIES` to a comma-separated list of addresses or CIDR ranges. Do not set it to `*`: any client could then choose the IP address the app sees, and get around per-IP rate limits such as the login throttle.
 
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
+
 Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 To check the wiring from another container on the network (the `/up` health route answers `200`):
@@ -397,15 +407,16 @@ The stacks serve plain HTTP and do not terminate TLS. For anything beyond a tria
 
 Some Docker setups (Docker Desktop, or the userland proxy) make every connection to a published port come from that gateway, so do not expose the port to untrusted clients directly.
 
+**If your users are on a private network** (an internal app on a company LAN or VPN), set `TRUSTED_PROXIES` to the address or subnet your proxy connects from, which `docker network inspect <network>` shows. With the default, your users' own addresses count as proxies too. If the proxy appends to the `X-Forwarded-For` it receives, as nginx does with `$proxy_add_x_forwarded_for`, a user could then choose the IP address the app sees and get around the login throttle.
+
 Set `APP_URL` to the public `https://` URL of each environment: outside the `local` environment every link starts with it, whatever `Host` the request carries, so a forged host cannot end up in a password-reset email.
 
 If the proxy runs in Docker on the same host, you can skip the published port: regenerate the project with `proxy_network=<name>` (an existing Docker network the proxy is attached to) and `app` joins that network under the alias `{{ app_slug }}-stage` / `{{ app_slug }}-prod` instead.
 {%- endif %}
-{%- if security_headers %}
 
 ## Security headers
 
-`app/Http/Middleware/SecurityHeaders.php` adds these headers to every response of the app, error pages included, in every environment:
+With `SECURITY_HEADERS=true`, `app/Http/Middleware/SecurityHeaders.php` adds these headers to every response of the app, error pages included. It is **off by default**, in every environment:
 
 | Header | Value | Effect |
 |---|---|---|
@@ -415,27 +426,29 @@ If the proxy runs in Docker on the same host, you can skip the published port: r
 | `Strict-Transport-Security` | `max-age=31536000` | Sent when `APP_URL` or the request is https: browsers use only https for this domain for a year |
 
 A header that the response sets itself is kept. To show a response in a frame on one of the app's own pages, such as a PDF preview, return `SecurityHeaders::allowSameOriginFraming($response)`. Files that nginx serves straight from `public/` (assets, `storage/`) do not pass through Laravel and do not get these headers. There is no script or style policy: add one once you have checked it against your pages.
-{%- endif %}
+
+Switching them on or off needs no new image: set the variable in `.env` and run `docker compose restart app` in development, or set it in the env file of a deploy and run its `up -d` again. Browsers that have received `Strict-Transport-Security` keep to https for a year, even after you switch it off.
 
 ## Security updates
 
 PHP and the operating system are part of the image, so a security update reaches staging or production only when the image is rebuilt **and** redeployed: an image built before a fix stays vulnerable until it is replaced.
 
 1. This project uses PHP {{ php_version }}, {% if php_version.count('.') == 2 %}a pinned release. To move to a newer one, change the version in the `FROM` line of the `Dockerfile` and in the `image` of the `vite` service in `docker-compose.yml`{% else %}a branch whose tag follows its latest release. Pin a patch release instead (`FROM` in the `Dockerfile`, `image` of the `vite` service in `docker-compose.yml`) to control when it changes{% endif %}.
-2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
+{% if ci_provider == 'none' %}2. Rebuild with `--pull`. Without it Docker reuses the base image already on the host, however old it is, and `up --build` patches nothing:
 
    ```bash
    docker compose -f docker-compose.prod.yml build --pull
    docker compose -f docker-compose.prod.yml up -d
    ```
-
+{% else %}2. Push a commit, and deploy the new tag once CI has built it (see [Deploying](#deploying)). CI starts from the current base image. Do not rebuild on the deploy host: the same tag would then stand for two different images.
+{% endif %}
 3. Check the version the containers run:
 
    ```bash
    docker compose -f docker-compose.prod.yml exec app php -v
    ```
 
-PHP must be at least 8.3.36, 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
+PHP must be at least 8.4.27 or 8.5.12, depending on its branch: earlier releases allow remote code execution without authentication (CVE-2026-109618 and CVE-2026-109619).
 
 ## Storage and persistent data
 
@@ -448,6 +461,8 @@ Staging and production keep their state in named volumes, so `docker compose -f 
 | `sqlite_data` | `/var/www/html/database/data` | The SQLite database (`DB_DATABASE=/var/www/html/database/data/database.sqlite`){% if background %}. Shared by `app` and `{{ background | join('` and `') }}`; with one file per container the others would see an empty database{% endif %} |
 {% elif db == 'mysql' -%}
 | `db_data` | `/var/lib/mysql` | The MySQL data |
+{% elif db == 'mariadb' -%}
+| `db_data` | `/var/lib/mysql` | The MariaDB data |
 {% else -%}
 | `db_data` | `/var/lib/postgresql/data` | The PostgreSQL data |
 {% endif -%}
@@ -460,7 +475,9 @@ On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories,
 ### Moving to another database version
 
 {% if db == 'mysql' -%}
-The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump`). MySQL only upgrades from one long-term support release to the next, without skipping any.
+The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump --no-tablespaces`, since the `laravel` user may not read those). MySQL only upgrades from one long-term support release to the next, without skipping any.
+{%- elif db == 'mariadb' -%}
+The stacks use MariaDB 12.3, a long-term support release. A newer image upgrades the data in `db_data` when it starts (`MARIADB_AUTO_UPGRADE`), and an older one may no longer read it afterwards, so make a dump first (`mariadb-dump`). Do not start a MySQL image on a MariaDB volume, or the other way round: move the data with a dump.
 {%- else -%}
 The stacks use PostgreSQL 16, which reads only data written by PostgreSQL 16. For another major version, make a dump (`pg_dumpall`), start the new image on an empty volume and restore it, or use `pg_upgrade`.
 
@@ -497,6 +514,8 @@ Every service in the staging and production stacks has CPU and memory **limits**
 | `db` (MySQL) | `DB_` | `1.0` | `1G` | `0.25` | `512M` |
 {% elif db == 'postgres' -%}
 | `db` (PostgreSQL) | `DB_` | `1.0` | `512M` | `0.25` | `256M` |
+{% elif db == 'mariadb' -%}
+| `db` (MariaDB) | `DB_` | `1.0` | `512M` | `0.25` | `256M` |
 {% endif -%}
 {% if queue == 'redis' -%}
 | `redis` | `REDIS_` | `0.5` | `256M` | `0.1` | `128M` |
@@ -553,5 +572,6 @@ The services of each stack, as the Compose files define them:
 {% endif %}| vite | php:{{ php_version }}-cli-alpine, with Node.js and npm installed on start | host port 5173 | no |
 {% if db == 'mysql' %}| db | mysql:8.4 | host port 3306, from this machine only | yes, no host port |
 {% elif db == 'postgres' %}| db | postgres:16-alpine | host port 5432, from this machine only | yes, no host port |
+{% elif db == 'mariadb' %}| db | mariadb:12.3 | host port 3306, from this machine only | yes, no host port |
 {% endif %}{% if queue == 'redis' %}| redis | redis:7-alpine | yes, no published port | yes, password-protected, no host port |
 {% endif %}

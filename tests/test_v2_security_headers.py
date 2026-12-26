@@ -15,6 +15,7 @@ from services import installer_service
 DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 MIDDLEWARE = "app/Http/Middleware/SecurityHeaders.php"
 TEST = "tests/Feature/SecurityHeadersTest.php"
+CONFIG = "config/security.php"
 
 # ``bootstrap/app.php`` as the kits ship it: the Inertia ones import middleware, Livewire doesn't.
 BOOTSTRAP = """<?php
@@ -94,15 +95,15 @@ def test_a_bootstrap_file_it_cannot_patch_is_an_error(tmp_path):
 def test_the_generated_php_is_valid(tmp_path):
     _patched(tmp_path, LIVEWIRE)
 
-    for path in ("bootstrap/app.php", MIDDLEWARE, TEST):
+    for path in ("bootstrap/app.php", MIDDLEWARE, TEST, CONFIG):
         result = subprocess.run(["php", "-l", str(tmp_path / path)], capture_output=True, text=True)
         assert result.returncode == 0, result.stdout
 
 
-def test_on_by_default(client):
+def test_every_project_has_them(client):
     files = _files(client)
 
-    assert MIDDLEWARE in files and TEST in files
+    assert MIDDLEWARE in files and TEST in files and CONFIG in files
     assert "\n## Security headers\n" in files["README.md"]
 
 
@@ -112,18 +113,19 @@ def test_the_test_exists_before_the_pest_conversion(client):
     assert [there for cmd, there in client.commands if "--drift" in cmd] == [True]
 
 
-def test_without_it_the_project_is_left_as_it_was(client):
-    files = _files(client, security_headers="false")
+@pytest.mark.parametrize("stack", DEPLOY_STACKS)
+def test_the_headers_are_off_until_a_deploy_switches_them_on(client, stack):
+    files = _files(client)
 
-    assert MIDDLEWARE not in files and TEST not in files
-    assert "SecurityHeaders" not in files["bootstrap/app.php"]
-    assert "SecurityHeaders" not in files["README.md"]
+    assert yaml.safe_load(files[stack])["x-app-environment"]["SECURITY_HEADERS"] == "${SECURITY_HEADERS:-false}"
+    # env() only works in config files once the configuration is cached.
+    assert "env('SECURITY_HEADERS', false)" in files[CONFIG]
+    assert "config()->boolean('security.headers')" in files[MIDDLEWARE] and "env(" not in files[MIDDLEWARE]
 
 
 @pytest.mark.parametrize("stack", DEPLOY_STACKS)
-@pytest.mark.parametrize("security_headers", ["true", "false"])
-def test_deployed_session_cookies_are_secure_by_default(client, stack, security_headers):
-    files = _files(client, security_headers=security_headers)
+def test_deployed_session_cookies_are_secure_by_default(client, stack):
+    files = _files(client)
 
     environment = yaml.safe_load(files[stack])["x-app-environment"]
     assert environment["SESSION_SECURE_COOKIE"] == "${SESSION_SECURE_COOKIE:-true}"
