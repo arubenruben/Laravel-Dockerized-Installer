@@ -115,7 +115,7 @@ Invalid values are rejected with `422`: a `php_version` without the latest secur
 laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
-    ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
+    ├── Dockerfile                     ← php-fpm + nginx image, built in stages; dependencies and assets built in
     ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker + mailpit (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
@@ -153,6 +153,7 @@ Source patches applied to the generated Laravel project:
 - **Reverse proxy:** `trustProxies` for the `X-Forwarded-*` headers in `bootstrap/app.php`, and `URL::forceScheme('https')` when `APP_URL` is `https://`, so URLs are not generated as `http://` behind a TLS-terminating proxy and the real client IP is seen. The headers are only believed from the addresses in `config/trustedproxy.php` (the private ranges, or `TRUSTED_PROXIES`).
 - **Links:** outside the `local` environment `URL::forceRootUrl` builds every link from `APP_URL`, so a forged `Host` header cannot point a password-reset email at another site.
 - **Security headers:** with `SECURITY_HEADERS=true` (off by default), a middleware sends `X-Frame-Options`, `Content-Security-Policy: frame-ancestors`, `X-Content-Type-Options` and `Referrer-Policy` with every response, plus `Strict-Transport-Security` when `APP_URL` is https. It is a run-time setting, so changing it needs no new image.
+- **Search engines:** with `HIDE_FROM_SEARCH_ENGINES=true` (off by default), nginx sends `X-Robots-Tag: noindex, nofollow` with every response of a deploy, files and error pages included. It is a run-time setting too.
 - **Logs of scheduled commands:** the `stderr` log channel writes to `LOG_STDERR_STREAM` when it is set, as the staging/production entrypoint does. Laravel's scheduler discards the output of the commands it runs, and their errors would go with it.
 - **Tests:** `phpunit.xml` sets its variables with `<server>` instead of `<env>`. Laravel would otherwise prefer the variables of the dev container, and `php artisan test` would empty the development database.
 - **Preload `Link` header:** the `AddLinkHeadersForPreloadedAssets` middleware is removed. It repeats the `<link rel="preload">` tags Vite already emits, and its header grows with every font and chunk until a proxy answers `502`.
@@ -165,6 +166,8 @@ In the Docker files:
 - **Storage:** uploads (and the SQLite database, with `db=sqlite`) live in named volumes, shared by `app` and `worker`. On every boot the entrypoint recreates `storage/`, gives `www-data` ownership and creates the `public/storage` link; it also runs the migrations.
 - **Worker:** runs as `www-data` and gets `WORKER_STOP_GRACE_PERIOD` (default `90s`) to finish its job when stopped (`SIGTERM`, with an init process, so Horizon stops gracefully too); `QUEUE_WORKERS` sets how many run side by side; it starts once `app` is healthy, i.e. migrations have run.
 - **Configuration:** `APP_ENV`, `APP_DEBUG=false` and every runtime setting come from the environment; `APP_KEY`, `APP_URL` and the database and Redis passwords are required, and Compose refuses to start without them.
+- **Small image:** Node.js, npm, Composer and `node_modules` are only in the build stages. The dependencies are installed from the lock files before the code is copied, so a change in the code does not install them again.
+- **Caches:** config, routes, events and views are cached when a container starts, and OPcache keeps the compiled code without checking the files. `PHP_FPM_MAX_CHILDREN` sets how many requests are handled at the same time.
 - **Resource limits:** every staging/production service has CPU and memory limits and reservations, overridable per service.
 - **Telescope:** registered only when the package is installed, so the `--no-dev` image boots.
 

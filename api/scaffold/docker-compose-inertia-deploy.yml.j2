@@ -108,6 +108,10 @@ x-app-environment: &app-environment
   SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-true}
   # `true` makes the app add security headers to every response (config/security.php).
   SECURITY_HEADERS: ${SECURITY_HEADERS:-false}
+  # `true` asks search engines not to list any page or file of this deploy.
+  HIDE_FROM_SEARCH_ENGINES: ${HIDE_FROM_SEARCH_ENGINES:-false}
+  # The most requests `app` handles at the same time. Raise APP_MEM_LIMIT with it.
+  PHP_FPM_MAX_CHILDREN: ${PHP_FPM_MAX_CHILDREN:-10}
   # The image has no .env, so without these config/app.php would fall back to `en`.
   # `{{ locale }}` is the locale the project was generated with; set either variable at deploy time to change it.
   APP_LOCALE: ${APP_LOCALE:-{{ locale }}}

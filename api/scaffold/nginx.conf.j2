@@ -21,6 +21,10 @@ server {
     # No nginx version in the Server header or on error pages.
     server_tokens off;
 
+    # Written by docker/prod.entrypoint.sh when HIDE_FROM_SEARCH_ENGINES is `true`. A location
+    # with an `add_header` of its own does not get the headers set here, so repeat this line there.
+    include /etc/nginx/snippets/search-engines*.conf;
+
     # nginx's default (1M) answers 413 before PHP is invoked. Must match
     # post_max_size in docker/php/app.ini.
     client_max_body_size {{ post_max_mb }}M;
