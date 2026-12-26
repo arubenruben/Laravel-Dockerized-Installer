@@ -1,24 +1,22 @@
 """
 The Docker settings are merged into the starter kit's ``.env`` instead of replacing it.
 
-``.env.docker.j2`` is a list of ``KEY=value`` overrides. The Inertia flow (``/v2/new-inertia``) apply it with ``_merge_env``, so the kit's own keys and comments survive and
-only the Docker values change; ``.env.docker`` (it holds the ``APP_KEY``) is added to the
-project's ``.gitignore``. ``/v1/release`` has no kit ``.env`` to merge into: it writes the
-list as it is, with the legacy key names its older Laravel versions read.
+``.env.docker.j2`` is a list of ``KEY=value`` overrides. ``_merge_env`` applies
+them, so the kit's own keys and comments survive and only the Docker values change;
+``.env.docker`` (it holds the ``APP_KEY``) is added to the project's ``.gitignore``.
 
 ``_run`` is replaced by a stand-in that lays down a Laravel 12 starter kit ``.env.example``
-and ``.gitignore`` (no Composer, PHP or npm needed); GitHub is stubbed for ``/v1/release``.
+and ``.gitignore`` (no Composer, PHP or npm needed).
 """
 
 import io
 import zipfile
-from enum import Enum
 
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from services import github_service, installer_service
+from services import installer_service
 from services.installer_service import _gitignore, _merge_env, dotenv_quote
 
 KIT_ENV = """\
@@ -367,74 +365,3 @@ def test_v2_locale_replaces_the_kits_locale_in_place(client):
     text = _text(_get_inertia(client, locale="pt_BR"), ".env")
 
     assert "APP_LOCALE=pt_BR\nAPP_FALLBACK_LOCALE=pt_BR\nAPP_FAKER_LOCALE=en_US\n" in text
-
-
-# ── /v1/release ──────────────────────────────────────────────────────────────
-
-VERSION = "v12.0.0"
-RELEASE_ROOT = "laravel-framework-12.0.0/"
-
-
-@pytest.fixture
-def release_client(monkeypatch):
-    versions = Enum("LaravelVersion", {"latest": VERSION})
-
-    async def fake_download(version: str) -> bytes:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr(RELEASE_ROOT + "composer.json", "{}")
-        return buffer.getvalue()
-
-    monkeypatch.setattr(github_service, "get_version_enum", lambda: versions)
-    monkeypatch.setattr(github_service, "download_release_zip", fake_download)
-    return TestClient(app)
-
-
-def _get_release(client: TestClient, **params) -> zipfile.ZipFile:
-    response = client.get("/v1/release", params={"version": VERSION, "db": "mysql", **params})
-    assert response.status_code == 200, response.text
-    return zipfile.ZipFile(io.BytesIO(response.content))
-
-
-@pytest.mark.parametrize("name", [".env", ".env.docker"])
-def test_release_still_writes_the_legacy_keys(release_client, name):
-    text = _get_release(release_client).read(RELEASE_ROOT + name).decode()
-
-    assert "BROADCAST_DRIVER=log\n" in text
-    assert "CACHE_DRIVER=file\n" in text
-    assert "SESSION_DRIVER=file\n" in text
-
-
-@pytest.mark.parametrize("db", ["sqlite", "postgres", "mariadb", "mysql"])
-def test_release_env_has_no_blank_lines_and_ends_with_a_newline(release_client, db):
-    text = _get_release(release_client, db=db).read(RELEASE_ROOT + ".env").decode()
-
-    assert text.endswith("\n")
-    assert "" not in text.splitlines()
-    assert "\n\n" not in text
-
-
-def test_release_env_keeps_the_settings_it_always_had(release_client):
-    dotenv = _dotenv(_get_release(release_client, app_name="demo").read(RELEASE_ROOT + ".env").decode())
-
-    assert dotenv["LOG_CHANNEL"] == "stack"
-    assert dotenv["FILESYSTEM_DISK"] == "local"
-    assert dotenv["SESSION_LIFETIME"] == "120"
-    assert dotenv["QUEUE_CONNECTION"] == "sync"
-    assert dotenv["DB_CONNECTION"] == "mysql"
-    assert dotenv["DB_HOST"] == "db"
-    assert dotenv["APP_KEY"].startswith("base64:")
-
-
-def test_release_quotes_the_app_name(release_client):
-    text = _get_release(release_client, app_name="Minha Região").read(RELEASE_ROOT + ".env").decode()
-
-    assert 'APP_NAME="Minha Região"\n' in text
-
-
-def test_the_template_has_no_legacy_keys_without_the_flag():
-    template = installer_service._jinja_env.get_template(".env.docker.j2")
-    context = {"app_name": "demo", "app_port": "8000", "db": "sqlite"}
-
-    assert "CACHE_DRIVER" not in template.render(context)
-    assert "CACHE_DRIVER=file\n" in template.render({**context, "legacy_env_keys": True})

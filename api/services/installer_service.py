@@ -1,11 +1,9 @@
 import asyncio
-import base64
 import io
 import json
 import logging
 import os
 import re
-import secrets
 import shutil
 import subprocess
 import tempfile
@@ -25,15 +23,6 @@ from services.php_versions import MINIMUM_PHP_RELEASES
 logger = logging.getLogger(__name__)
 
 SCAFFOLD_DIR = Path(__file__).parent.parent / "scaffold"
-
-# Maps each template file (relative to SCAFFOLD_DIR) to its destination
-# path inside the zip (relative to the Laravel root folder).
-TEMPLATES: list[tuple[str, str]] = [
-    ("Dockerfile.j2", "Dockerfile"),
-    ("docker-compose.yml.j2", "docker-compose.yml"),
-    (".env.docker.j2", ".env.docker"),
-    ("README.docker.md.j2", "README.md"),
-]
 
 # A template entry for the server-generated Inertia projects: (template file,
 # destination path), plus an optional dict of extra context for rendering that
@@ -96,11 +85,6 @@ _jinja_env = Environment(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def generate_app_key() -> str:
-    """Generate a Laravel-compatible APP_KEY (base64:… of 32 random bytes)."""
-    return "base64:" + base64.b64encode(secrets.token_bytes(32)).decode()
 
 
 def slugify_app_name(app_name: str) -> str:
@@ -1124,47 +1108,6 @@ def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: boo
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-
-
-def build_docker_zip(upstream_zip_bytes: bytes, context: dict) -> io.BytesIO:
-    """
-    Re-packages the upstream Laravel source zip, generating an APP_KEY server-side
-    and rendering/injecting Docker scaffold files so the archive is ready to run with
-    ``docker compose up --build`` — no manual steps required.
-
-    Injected files:
-      - Dockerfile
-      - docker-compose.yml
-      - .env         ← pre-filled, includes a generated APP_KEY
-      - .env.docker  ← backup copy
-      - README.md
-    """
-    app_key = generate_app_key()
-    ctx = {
-        **context,
-        "app_key": app_key,
-        "app_slug": slugify_app_name(context["app_name"]),
-    }
-
-    output_buffer = io.BytesIO()
-
-    with zipfile.ZipFile(io.BytesIO(upstream_zip_bytes), "r") as upstream_zip:
-        with zipfile.ZipFile(output_buffer, "w", compression=zipfile.ZIP_DEFLATED) as out_zip:
-            for item in upstream_zip.infolist():
-                out_zip.writestr(item, upstream_zip.read(item.filename))
-
-            root = upstream_zip.namelist()[0].split("/")[0] + "/"
-
-            for template_path, dest_path in TEMPLATES:
-                rendered = _jinja_env.get_template(template_path).render(ctx)
-                out_zip.writestr(root + dest_path, rendered)
-
-            # Inject .env (ready to use — no cp step needed) alongside .env.docker
-            env_content = _jinja_env.get_template(".env.docker.j2").render(ctx)
-            out_zip.writestr(root + ".env", env_content)
-
-    output_buffer.seek(0)
-    return output_buffer
 
 
 async def build_inertia_project_zip(
