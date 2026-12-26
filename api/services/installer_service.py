@@ -461,7 +461,9 @@ def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str)
     """
     Prepend ``snippet`` to ``AppServiceProvider::boot()`` and import the ``URL`` facade.
 
-    Does nothing if the provider already contains ``marker``, so it is idempotent.
+    Does nothing if the provider already contains ``marker``, so it is idempotent. Fails if the
+    provider can't be patched: links built from the request's host are a security problem, so the
+    patch must not be left out silently.
     """
     provider_php = project_dir / "app" / "Providers" / "AppServiceProvider.php"
     if not provider_php.is_file():
@@ -473,13 +475,13 @@ def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str)
         lambda match: match.group(1) + snippet, original, count=1
     )
     if not count:
-        return
+        raise RuntimeError(f"Could not find boot() in AppServiceProvider.php to add {marker}().")
     if "Illuminate\\Support\\Facades\\URL" not in patched:
         patched, import_count = _LAST_USE_STATEMENT_RE.subn(
             r"\1use Illuminate\\Support\\Facades\\URL;\n", patched, count=1
         )
         if not import_count:
-            return
+            raise RuntimeError("Could not find a `use` statement in AppServiceProvider.php to extend.")
     provider_php.write_text(patched)
 
 
