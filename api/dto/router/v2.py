@@ -2,7 +2,7 @@ import logging
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response
 
 from services import generation_limits
 from services.installer_service import (
@@ -231,8 +231,9 @@ async def new_inertia(
     ),
     app_name: str = Query(
         default="my-app",
+        max_length=63,
         description=(
-            "Name of the application and of its project directory. "
+            "Name of the application and of its project directory, at most 63 characters. "
             "Spaces are replaced with hyphens."
         ),
     ),
@@ -332,9 +333,12 @@ async def new_inertia(
 
     async with generation_limits.limiter.slot(request):
         try:
-            output_buffer = await build_inertia_project_zip(
-                template_context, templates=INERTIA_SERVER_TEMPLATES_V2
+            output_buffer = await generation_limits.while_connected(
+                request, build_inertia_project_zip(template_context, templates=INERTIA_SERVER_TEMPLATES_V2)
             )
+        except generation_limits.ClientLeft:
+            logger.warning("The client left, so the generation of %r was stopped", app_name)
+            return Response(status_code=499)  # nobody reads it
         except Exception as exc:
             logger.exception("Project generation failed for app_name=%r", app_name)
             raise HTTPException(
@@ -343,8 +347,8 @@ async def new_inertia(
             ) from exc
 
     filename = f"laravel-{app_slug}-inertia-{starter_kit}-docker.zip"
-    return StreamingResponse(
-        output_buffer,
+    return Response(
+        output_buffer.getvalue(),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

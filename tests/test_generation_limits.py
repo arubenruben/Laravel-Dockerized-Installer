@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -216,12 +218,16 @@ def _is_running(pid: int) -> bool:
     return True
 
 
-def _wait_until_gone(pid: int) -> bool:
-    for _ in range(50):
-        if not _is_running(pid):
+def _wait_for(condition) -> bool:
+    for _ in range(100):
+        if condition():
             return True
         time.sleep(0.1)
     return False
+
+
+def _wait_until_gone(pid: int) -> bool:
+    return _wait_for(lambda: not _is_running(pid))
 
 
 @pytest.mark.parametrize("timeout, generation_timeout", [(2, 60), (60, 2)], ids=["command timeout", "deadline"])
@@ -263,3 +269,61 @@ def test_a_failing_command_raises_only_when_checked(tmp_path, check, raises):
             installer_service._run(command, cwd=tmp_path, env=dict(os.environ), timeout=10, check=check)
     else:
         installer_service._run(command, cwd=tmp_path, env=dict(os.environ), timeout=10, check=check)
+
+
+# ── A client that leaves ─────────────────────────────────────────────────────
+
+
+def test_the_commands_of_a_client_that_left_are_killed_and_its_place_is_free(tmp_path, monkeypatch):
+    """With a real server and connection, because the test client never hangs up."""
+    limiter = GenerationLimiter(concurrent=1, per_hour=0)
+    monkeypatch.setattr(generation_limits, "limiter", limiter)
+
+    def build(context, templates):
+        installer_service._run([sys.executable, "-c", PARENT], cwd=tmp_path, env=dict(os.environ), timeout=60)
+
+    monkeypatch.setattr(installer_service, "_build_inertia_project_zip_sync", build)
+    listener = socket.create_server(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
+    thread.start()
+    try:
+        with socket.create_connection(listener.getsockname()) as client:
+            client.sendall(f"GET {PATH} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+            assert _wait_for(lambda: (tmp_path / "child.pid").exists() and (tmp_path / "child.pid").read_text())
+            child = int((tmp_path / "child.pid").read_text())
+            assert limiter._running == 1 and _is_running(child)
+
+        assert _wait_until_gone(child)
+        assert _wait_for(lambda: limiter._running == 0)
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+def test_no_command_starts_for_a_client_that_left(tmp_path, monkeypatch):
+    abandoned = threading.Event()
+    abandoned.set()
+    monkeypatch.setattr(installer_service, "_abandoned", installer_service.ContextVar("abandoned", default=abandoned))
+
+    with pytest.raises(installer_service.GenerationAbandoned):
+        installer_service._run(["touch", "started"], cwd=tmp_path, env=dict(os.environ), timeout=10)
+    assert not (tmp_path / "started").exists()
+
+
+# ── The answer ───────────────────────────────────────────────────────────────
+
+
+def test_the_download_says_how_large_it_is(limits):
+    limits()
+
+    assert TestClient(app).get(PATH).headers["content-length"] == str(len(b"zip"))
+
+
+@pytest.mark.parametrize("length, status", [(63, 200), (64, 422), (300, 422)])
+def test_a_name_that_is_too_long_is_refused_and_not_counted(limits, length, status):
+    limits(per_hour=1)
+    client = TestClient(app)
+
+    assert client.get(PATH, params={"app_name": "a" * length}).status_code == status
+    assert bool(generation_limits.limiter._started) == (status == 200)

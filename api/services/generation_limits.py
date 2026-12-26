@@ -12,12 +12,14 @@ can take a whole server. Three limits, all set through the environment:
 The counts are kept in memory, so they hold per server process.
 """
 
+import asyncio
 import ipaddress
 import os
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import HTTPException, Request
 
@@ -34,6 +36,23 @@ def _setting(name: str, default: int, minimum: int) -> int:
     if not raw.isdigit() or int(raw) < minimum:
         raise ValueError(f"{name} must be a whole number of at least {minimum}, not {raw!r}.")
     return int(raw)
+
+
+class ClientLeft(Exception):
+    """The client closed the connection before its project was ready."""
+
+
+async def while_connected[T](request: Request, work: Coroutine[Any, Any, T]) -> T:
+    """The result of ``work``. Cancels it and raises ``ClientLeft`` when the client leaves first."""
+    task = asyncio.create_task(work)
+    try:
+        while not (await asyncio.wait({task}, timeout=1))[0]:
+            if await request.is_disconnected():
+                raise ClientLeft
+        return task.result()
+    finally:
+        task.cancel()
+        await asyncio.wait({task})
 
 
 def _client(request: Request) -> str:

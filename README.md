@@ -55,7 +55,7 @@ Scaffolds a Laravel starter kit **on the API server** and returns a complete pro
 | `php_version` | `string` | `8.4.29` | PHP version of the images: a patch release or a branch (`8.4`). See [Security](#security) for the minimum versions |
 | `app_port` | `integer` (1024–65535) | `8080` | Host port of the app in the **dev** stack. Staging and production publish `APP_PORT` (default `8000` for production, `8001` for staging) unless `proxy_network` is set |
 | `db` | `sqlite` \| `postgres` \| `mariadb` \| `mysql` | `sqlite` | Database engine |
-| `app_name` | `string` | `my-app` | Application name and project directory |
+| `app_name` | `string` | `my-app` | Application name and project directory, at most 63 characters |
 
 #### Deployment and feature parameters
 
@@ -169,7 +169,7 @@ Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for
 | `GENERATION_TIMEOUT` | `900` | Seconds a generation may take in total. Then its commands are killed and the client gets a `500` |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-For` tells the client's address |
 
-`429` and `503` come with a `Retry-After` header. The counts are kept in memory, per server process.
+`429` and `503` come with a `Retry-After` header. When a client closes the connection, its generation stops and the place is free again after a few seconds; it still counts towards the hourly limit. The counts are kept in memory, per server process.
 
 **With an hourly limit behind a reverse proxy, set `FORWARDED_ALLOW_IPS`** to the proxy's address. Without it every visitor seems to come from the proxy, and they share one hourly limit. Do not set it to `*` if clients can also reach the server directly: they could then invent an address for each request.
 

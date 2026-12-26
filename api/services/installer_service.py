@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+import threading
 import time
 import zipfile
 from contextlib import suppress
@@ -1070,6 +1071,21 @@ def _build_env() -> dict[str, str]:
 # When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``
 # hands it to the thread that runs the commands.
 _deadline: ContextVar[float | None] = ContextVar("generation_deadline", default=None)
+# Set when nobody waits for the current generation any more.
+_abandoned: ContextVar[threading.Event | None] = ContextVar("generation_abandoned", default=None)
+
+
+class GenerationAbandoned(Exception):
+    """Nobody waits for the project any more."""
+
+
+def _check_generation(cmd: list[str], end: float) -> None:
+    """Raise when ``cmd`` has to stop: its time is up, the generation's is, or nobody waits for it."""
+    if (abandoned := _abandoned.get()) and abandoned.is_set():
+        raise GenerationAbandoned
+    now, deadline = time.monotonic(), _deadline.get()
+    if now >= end or (deadline is not None and now >= deadline):
+        raise subprocess.TimeoutExpired(cmd, 0)
 
 
 def _kill_tree(process: subprocess.Popen) -> None:
@@ -1086,18 +1102,19 @@ def _kill_tree(process: subprocess.Popen) -> None:
 
 def _run(cmd: list[str], *, cwd: Path | str, env: dict, timeout: int, check: bool = True) -> None:
     """
-    Run a command for at most ``timeout`` seconds, or until the generation's deadline.
+    Run a command for at most ``timeout`` seconds, or until the generation has to stop.
 
-    Composer and npm start more processes, and all of them are killed when time is up.
+    Composer and npm start more processes, and all of them are killed when it stops early.
     They stay in the server's process group, so that Ctrl+C stops them too.
     """
-    deadline = _deadline.get()
-    remaining = timeout if deadline is None else min(timeout, deadline - time.monotonic())
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired(cmd, 0)
+    end = time.monotonic() + timeout
+    _check_generation(cmd, end)
     process = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL)
     try:
-        returncode = process.wait(timeout=remaining)
+        while (returncode := process.poll()) is None:
+            _check_generation(cmd, end)
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=0.5)
     except BaseException:
         _kill_tree(process)
         raise
@@ -1118,9 +1135,19 @@ async def build_inertia_project_zip(
     a Docker-ready zip. See ``_build_inertia_project_zip_sync`` for the full flow.
 
     Raises ``subprocess.TimeoutExpired`` when it takes longer than ``GENERATION_TIMEOUT``.
+    When cancelled, it ends once the running command is killed.
     """
     _deadline.set(time.monotonic() + GENERATION_TIMEOUT)
-    return await asyncio.to_thread(_build_inertia_project_zip_sync, context, templates)
+    abandoned = threading.Event()
+    _abandoned.set(abandoned)
+    build = asyncio.ensure_future(asyncio.to_thread(_build_inertia_project_zip_sync, context, templates))
+    try:
+        return await asyncio.shield(build)
+    except asyncio.CancelledError:
+        # A thread can't be cancelled, so tell it.
+        abandoned.set()
+        await asyncio.gather(build, return_exceptions=True)
+        raise
 
 
 # ---------------------------------------------------------------------------
