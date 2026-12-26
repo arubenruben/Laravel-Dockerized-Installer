@@ -5,26 +5,15 @@
 # excludes it), so every runtime setting comes from the x-app-environment block
 # below, which {% if background %}`app`{{ ',' if background | length > 1 else ' and' }} `{{ background | join('` and `') }}` share{% else %}`app` uses{% endif %}.
 #
-{% if ci_provider == 'none' -%}
 # Deploying — either build the image on this host:
 #   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --build
-# or use an image pushed by CI (APP_IMAGE is the repository, IMAGE_TAG the tag):
-{% else -%}
-# Deploying — use an image pushed by CI (APP_IMAGE is the repository, IMAGE_TAG the tag):
-{% endif -%}
+# or use an image that you pushed to a registry (APP_IMAGE is the repository, IMAGE_TAG the tag):
 #   export APP_IMAGE=<registry>/<image> IMAGE_TAG=<tag>
 #   docker compose -f docker-compose.{{ env_suffix }}.yml pull
 #   docker compose -f docker-compose.{{ env_suffix }}.yml up -d --no-build
-{% if ci_provider == 'none' -%}
 # Without them the image is `{{ app_slug }}:latest`. Keep both set (exported, or in the env
 # file) for every `docker compose` call that starts containers: with only `pull`
 # given them, `up` would look for `{{ app_slug }}:latest` instead of the pulled image.
-{% else -%}
-# IMAGE_TAG has no default, so that a deploy always says what it runs: use the tag of one
-# commit, not one that moves (`latest`, a branch). Keep both set (exported, or in the env
-# file) for every `docker compose` call. This file never builds the image: Compose would do
-# so when it cannot find the tag, and run this host's code under the name of another commit.
-{% endif -%}
 #
 # This stack is its own Compose project, `{{ app_slug }}-{{ env_suffix }}`. The other environment's file
 # declares a different project name, so the two stacks run side by side from the
@@ -45,7 +34,7 @@
 # The project's generated .env is read this way too, so its dev values (a localhost
 # APP_URL{% if db != 'sqlite' %}, DB_PASSWORD=secret{% endif %}) apply until you override them.
 #
-# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if ci_provider != 'none' %}, IMAGE_TAG{% endif %}{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
+# `docker compose` refuses to start without these: APP_KEY, APP_URL{% if db != 'sqlite' %}, DB_PASSWORD{% endif %}{% if queue == 'redis' %}, REDIS_PASSWORD{% endif %}{% if deploy_env == 'production' %},
 # MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_FROM_ADDRESS. Everything else has a default.{% else %}.
 # Everything else has a default, e.g. mail goes to the log (MAIL_MAILER=log) until
 # you configure MAIL_*.{% endif %}
@@ -74,7 +63,7 @@ name: {{ app_slug }}-{{ env_suffix }}
 {%- set own = app_slug ~ '-' ~ env_suffix ~ '-' if proxy_network else '' -%}
 {% set app_name_default = '${APP_NAME:-' ~ (app_name | compose_default) ~ '}' %}
 x-app-image: &app-image
-  image: ${APP_IMAGE:-{{ app_slug }}}:{% if ci_provider == 'none' %}${IMAGE_TAG:-latest}{% else %}${IMAGE_TAG:?IMAGE_TAG must be set to a tag that CI pushed, e.g. {{ 'sha-1a2b3c4' if ci_provider == 'github' else '1a2b3c4d' }}}{% endif %}
+  image: ${APP_IMAGE:-{{ app_slug }}}:${IMAGE_TAG:-latest}
 
 # Every service has these.
 x-service-defaults: &service-defaults
@@ -185,12 +174,10 @@ x-app-environment: &app-environment
 # What {{ background | join(' and ') }} {{ 'have' if background | length > 1 else 'has' }} in common.
 x-background-service: &background-service
   <<: [*app-image, *service-defaults]
-{% if ci_provider == 'none' %}
+
   # Built or pulled by `app`; never build it or pull it separately. Pulling it too
   # would race `app`, and a second build of the same image can crash BuildKit.
-{% else %}
-  # Pulled by `app`; pulling it here too would race `app`.
-{% endif %}
+
   pull_policy: never
   # The image inherits php-fpm's STOPSIGNAL, SIGQUIT{% if horizon %}, which Horizon does not handle{% endif %}. `init` runs a
   # minimal PID 1 that forwards the signal and reaps child processes.
@@ -218,12 +205,10 @@ x-background-service: &background-service
 services:
   app:
 {% if background %}
-    # The only service that {{ 'builds' if ci_provider == 'none' else 'pulls the image' }}; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the {{ 'image this one built or pulled' if ci_provider == 'none' else 'one this pulled' }}.
+    # The only service that builds; `{{ background | join('` and `') }}` {{ 'reuse' if background | length > 1 else 'reuses' }} the image this one built or pulled.
 {% endif %}
     <<: [*app-image, *service-defaults]
-{%- if ci_provider == 'none' %}
     build: .
-{%- endif %}
 {%- if proxy_network %}
     # No published port: the reverse proxy on the `{{ proxy_network }}` network reaches this
     # container at http://{{ app_slug }}-{{ env_suffix }}:80, the alias below. Not at `app`: Compose registers

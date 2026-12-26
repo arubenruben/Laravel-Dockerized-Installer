@@ -29,7 +29,6 @@ DBS = ["sqlite", "postgres", "mariadb", "mysql"]
 # (queue, horizon): Horizon needs Redis, so it is only combined with it.
 QUEUES = [("database", False), ("redis", False), ("redis", True), ("sync", False)]
 PROXIES = [None, "proxy-net"]
-CI_PROVIDERS = ["none", "github", "gitlab"]
 STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 
 # The options that only change the wording of the README, each tried on its own.
@@ -108,8 +107,8 @@ def _text(archive: zipfile.ZipFile, name: str) -> str:
     return archive.read(f"{root}/{name}").decode()
 
 
-def _combo(db, queue, horizon, proxy, ci="none", **extra) -> dict:
-    params = {"db": db, "queue": queue, "horizon": str(horizon).lower(), "ci_provider": ci, **extra}
+def _combo(db, queue, horizon, proxy, **extra) -> dict:
+    params = {"db": db, "queue": queue, "horizon": str(horizon).lower(), **extra}
     if proxy:
         params["proxy_network"] = proxy
     return params
@@ -202,13 +201,12 @@ def _assert_well_formed(readme: str) -> None:
 # ── Renders for every combination ─────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("ci", CI_PROVIDERS)
 @pytest.mark.parametrize("proxy", PROXIES)
 @pytest.mark.parametrize("telescope", [False, True])
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 @pytest.mark.parametrize("db", DBS)
-def test_readme_renders_for_every_option_combination(client, db, queue, horizon, telescope, proxy, ci):
-    params = _combo(db, queue, horizon, proxy, ci, telescope=str(telescope).lower())
+def test_readme_renders_for_every_option_combination(client, db, queue, horizon, telescope, proxy):
+    params = _combo(db, queue, horizon, proxy, telescope=str(telescope).lower())
     readme = _text(_get_project(client, **params), "README.md")
 
     _assert_well_formed(readme)
@@ -218,7 +216,6 @@ def test_readme_renders_for_every_option_combination(client, db, queue, horizon,
     assert config["Queue"] == queue
     assert ("Horizon" in config) == horizon
     assert ("Proxy network" in config) == bool(proxy)
-    assert ("CI pipeline" in config) == (ci != "none")
     assert ("Laravel Telescope" in config) == telescope
     assert {"Locale", "Max upload size"} <= set(config)  # the options every project has
 
@@ -464,7 +461,7 @@ def test_the_readme_example_command_and_notes_exist(client):
 
 @pytest.mark.parametrize(("queue", "horizon"), QUEUES)
 def test_the_staging_and_production_section_covers_what_the_issue_lists(client, queue, horizon):
-    readme = _text(_get_project(client, **_combo("sqlite", queue, horizon, "proxy-net", "github")), "README.md")
+    readme = _text(_get_project(client, **_combo("sqlite", queue, horizon, "proxy-net")), "README.md")
     section = _section(readme, "## Staging and production")
 
     assert [line for line in section.splitlines() if line.startswith("### ")] == [
@@ -482,13 +479,14 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "[Storage and persistent data](#storage-and-persistent-data)",
         "[Reverse proxy and TLS](#reverse-proxy-and-tls)",
         "[Resource limits](#resource-limits)",
-        "[CI pipeline](#ci-pipeline)",
         "`APP_PORT` has no effect",
         "compiled into it",
         "`.env.example`",
         "never put a secret in a `VITE_*` variable",
         "exec -u www-data app php artisan",
         "docker compose -f docker-compose.prod.yml pull",
+        "keep `--no-build`",
+        "remove `build: .` from `app`",
     ):
         assert text in section, text
     assert ("`WORKER_STOP_GRACE_PERIOD`" in section) == (queue != "sync")
@@ -502,8 +500,6 @@ def test_the_section_leaves_out_what_the_project_does_not_have(client):
     readme = _text(_get_project(client, db="sqlite", queue="sync"), "README.md")
     section = _section(readme, "## Staging and production")
 
-    assert "CI pipeline" not in section and "docker-publish" not in section
-    assert "ci_provider=github" in section  # says how to get one instead
     assert "WORKER_STOP_GRACE_PERIOD" not in readme
     assert "`worker`" not in section and "REDIS_PASSWORD" not in readme and "DB_PASSWORD" not in readme
     assert "Both stacks listen on the host port `APP_PORT`" in section
