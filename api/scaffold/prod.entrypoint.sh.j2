@@ -80,6 +80,13 @@ fi
 echo "==> Running database migrations..."
 su-exec www-data php artisan migrate --force --no-interaction
 
+# Every response says so, files and error pages included; docker/nginx.conf includes the file.
+rm -f /etc/nginx/snippets/search-engines.conf
+if [ "$HIDE_FROM_SEARCH_ENGINES" = true ]; then
+    mkdir -p /etc/nginx/snippets
+    echo 'add_header X-Robots-Tag "noindex, nofollow" always;' > /etc/nginx/snippets/search-engines.conf
+fi
+
 echo "==> Starting php-fpm and nginx..."
 php-fpm -D
 exec nginx -g "daemon off;"

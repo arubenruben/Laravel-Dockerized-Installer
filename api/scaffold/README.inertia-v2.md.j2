@@ -236,6 +236,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `CONTAINER_LOG_MAX_SIZE`, `CONTAINER_LOG_MAX_FILES` | no | `10m`, `5` | How much output Docker keeps of each container; see [Logs](#logs) |
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 | `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
+| `HIDE_FROM_SEARCH_ENGINES` | no | `false` | Set it to `true` to keep the deploy out of search results; see [Search engines](#search-engines) |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
 {% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
@@ -392,6 +393,12 @@ With `SECURITY_HEADERS=true`, `app/Http/Middleware/SecurityHeaders.php` adds the
 A header that the response sets itself is kept. To show a response in a frame on one of the app's own pages, such as a PDF preview, return `SecurityHeaders::allowSameOriginFraming($response)`. Files that nginx serves straight from `public/` (assets, `storage/`) do not pass through Laravel and do not get these headers. There is no script or style policy: add one once you have checked it against your pages.
 
 Switching them on or off needs no new image: set the variable in `.env` and run `docker compose restart app` in development, or set it in the env file of a deploy and run its `up -d` again. Browsers that have received `Strict-Transport-Security` keep to https for a year, even after you switch it off.
+
+## Search engines
+
+An internal app, or a staging environment, should not show up in search results. With `HIDE_FROM_SEARCH_ENGINES=true`, nginx sends `X-Robots-Tag: noindex, nofollow` with every response, files and error pages included, and search engines leave them out. It is **off by default** and needs no new image: set it in the env file of a deploy and run its `up -d` again.
+
+Leave `public/robots.txt` as it is. A search engine that may not open a page never sees the header, and can still list the address if another site links to it. The header only asks: whoever has the address can open the app, so what is not public still needs a login.
 
 ## Security updates
 
