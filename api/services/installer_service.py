@@ -77,14 +77,6 @@ INERTIA_SERVER_TEMPLATES_V2: list[TemplateSpec] = [
     ("README.inertia-v2.md.j2", "README.md"),
 ]
 
-# The image build-and-push pipeline for each ``ci_provider`` other than ``none``:
-# (template file, destination path). The selected one is rendered alongside the
-# project's templates; ``none`` adds no file.
-CI_TEMPLATES: dict[str, tuple[str, str]] = {
-    "github": ("github-docker-publish.yml.j2", ".github/workflows/docker-publish.yml"),
-    "gitlab": ("gitlab-ci.yml.j2", ".gitlab-ci.yml"),
-}
-
 # Composer package for each Inertia starter kit.
 _STARTER_KIT_PACKAGES: dict[str, str] = {
     "react": "laravel/react-starter-kit",
@@ -382,10 +374,30 @@ def _configure_trusted_proxies(project_dir: Path) -> None:
         config.write_text(_TRUSTED_PROXY_CONFIG)
 
 
-_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response. Prepended, so the ones that other
+_SECURITY_HEADERS_SNIPPET = """        // Security headers on every response, if SECURITY_HEADERS=true. Prepended, so the ones that other
         // middleware sends (maintenance mode, for example) get them too.
         $middleware->prepend(SecurityHeaders::class);
 
+"""
+
+_SECURITY_CONFIG = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Security Headers
+    |--------------------------------------------------------------------------
+    |
+    | Whether App\\Http\\Middleware\\SecurityHeaders adds its headers to every
+    | response. Off unless SECURITY_HEADERS=true. Leave it off when something in
+    | front of the app, such as the reverse proxy, already sends them.
+    |
+    */
+
+    'headers' => (bool) env('SECURITY_HEADERS', false),
+
+];
 """
 
 _SECURITY_HEADERS_MIDDLEWARE = r"""<?php
@@ -397,7 +409,7 @@ use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Adds security headers to every response.
+ * Adds security headers to every response when SECURITY_HEADERS=true.
  *
  * A header that the response already has is never replaced, so a single route
  * can choose its own value.
@@ -413,6 +425,10 @@ class SecurityHeaders
     public function handle(Request $request, Closure $next): Response
     {
         $response = $next($request);
+
+        if (! config()->boolean('security.headers')) {
+            return $response;
+        }
 
         $headers = [
             // No other site may show the app in a frame (clickjacking). Older
@@ -471,6 +487,14 @@ use Tests\TestCase;
 
 class SecurityHeadersTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // Off by default: SECURITY_HEADERS=true switches them on.
+        config(['security.headers' => true]);
+    }
+
     public function test_every_response_has_the_security_headers()
     {
         foreach (['/up' => 200, '/this-page-does-not-exist' => 404] as $path => $status) {
@@ -490,6 +514,17 @@ class SecurityHeadersTest extends TestCase
 
         config(['app.url' => 'https://app.example.com']);
         $this->get('http://localhost/up')->assertHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+
+    public function test_nothing_is_added_when_they_are_switched_off()
+    {
+        config(['security.headers' => false]);
+
+        $this->get('/up')
+            ->assertHeaderMissing('X-Frame-Options')
+            ->assertHeaderMissing('Content-Security-Policy')
+            ->assertHeaderMissing('X-Content-Type-Options')
+            ->assertHeaderMissing('Referrer-Policy');
     }
 
     public function test_a_response_keeps_the_headers_it_sets_itself()
@@ -527,7 +562,8 @@ def _configure_security_headers(project_dir: Path) -> None:
     Send security headers with every response, through a global middleware.
 
     Done in Laravel rather than in nginx, so that the dev stack sends them as
-    well and one response can choose its own value.
+    well and one response can choose its own value. Every project gets it;
+    ``SECURITY_HEADERS=true`` switches it on at run time (config/security.php).
 
     Also writes a test for them. It has to exist before the Pest conversion.
     """
@@ -541,17 +577,45 @@ def _configure_security_headers(project_dir: Path) -> None:
         lambda match: match.group(1) + _SECURITY_HEADERS_SNIPPET, original, count=1
     )
     if not count:
-        # Asked for (or on by default) and security relevant: don't leave it out silently.
+        # Security relevant: don't leave it out silently.
         raise RuntimeError("Could not find withMiddleware() in bootstrap/app.php to add the security headers.")
     app_php.write_text(_add_use_statement(patched, "App\\Http\\Middleware\\SecurityHeaders"))
 
     for path, content in (
+        ("config/security.php", _SECURITY_CONFIG),
         ("app/Http/Middleware/SecurityHeaders.php", _SECURITY_HEADERS_MIDDLEWARE),
         ("tests/Feature/SecurityHeadersTest.php", _SECURITY_HEADERS_TEST),
     ):
         target = project_dir / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
+
+
+_STDERR_LOG_STREAM = "'stream' => 'php://stderr'"
+
+
+def _configure_stderr_log_stream(project_dir: Path) -> None:
+    """
+    Let ``LOG_STDERR_STREAM`` choose where the ``stderr`` log channel writes to.
+
+    Laravel's scheduler redirects the output of every command it runs to ``/dev/null``. With
+    ``LOG_CHANNEL=stderr`` that includes the command's log, so its errors would be lost.
+    ``prod.entrypoint.sh`` points the variable at a file descriptor the redirect doesn't touch.
+    """
+    config = project_dir / "config" / "logging.php"
+    if not config.is_file():
+        return
+    original = config.read_text()
+    if "LOG_STDERR_STREAM" in original:
+        return
+    patched = original.replace(_STDERR_LOG_STREAM, "'stream' => env('LOG_STDERR_STREAM', 'php://stderr')", 1)
+    if patched == original:
+        logger.warning(
+            "Could not find the stream of the stderr channel in config/logging.php: what scheduled "
+            "commands log in staging and production will be lost."
+        )
+        return
+    config.write_text(patched)
 
 
 _PRELOAD_LINK_HEADERS_ENTRY_RE = re.compile(
@@ -643,7 +707,9 @@ def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str)
     """
     Prepend ``snippet`` to ``AppServiceProvider::boot()`` and import the ``URL`` facade.
 
-    Does nothing if the provider already contains ``marker``, so it is idempotent.
+    Does nothing if the provider already contains ``marker``, so it is idempotent. Fails if the
+    provider can't be patched: links built from the request's host are a security problem, so the
+    patch must not be left out silently.
     """
     provider_php = project_dir / "app" / "Providers" / "AppServiceProvider.php"
     if not provider_php.is_file():
@@ -655,13 +721,13 @@ def _patch_boot_with_url_facade(project_dir: Path, snippet: str, *, marker: str)
         lambda match: match.group(1) + snippet, original, count=1
     )
     if not count:
-        return
+        raise RuntimeError(f"Could not find boot() in AppServiceProvider.php to add {marker}().")
     if "Illuminate\\Support\\Facades\\URL" not in patched:
         patched, import_count = _LAST_USE_STATEMENT_RE.subn(
             r"\1use Illuminate\\Support\\Facades\\URL;\n", patched, count=1
         )
         if not import_count:
-            return
+            raise RuntimeError("Could not find a `use` statement in AppServiceProvider.php to extend.")
     provider_php.write_text(patched)
 
 
@@ -811,27 +877,34 @@ def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, ho
     Schedule the pruning of tables that grow forever, and write the retention periods it uses.
 
     Appends to ``routes/console.php``, which the ``scheduler`` service runs, and creates
-    ``config/retention.php`` when a task needs it. Does nothing if tasks are already scheduled.
+    ``config/retention.php`` when a task needs it. What the kit schedules itself stays (the teams
+    kits delete expired invitations), and a command that is already scheduled is not added again.
     """
     console_php = project_dir / "routes" / "console.php"
     if not console_php.is_file():
         return
     original = console_php.read_text()
-    if "Schedule::" in original:
-        return
 
-    tasks = ["Schedule::command('model:prune')->daily()->withoutOverlapping();"]
+    def missing(command: str) -> bool:
+        return f"'{command}'" not in original
+
+    tasks = []
+    if missing("model:prune"):
+        tasks.append("Schedule::command('model:prune')->daily()->withoutOverlapping();")
     retention = []
+    imports = ["use Illuminate\\Support\\Facades\\Schedule;\n"]
     if queue != "sync":
         hours = "['--hours' => config()->integer('retention.failed_jobs_days') * 24]"
         tasks += [
             f"Schedule::command('queue:{command}', {hours})->daily()->withoutOverlapping();"
             for command in ("prune-failed", "prune-batches")
+            if missing(f"queue:{command}")
         ]
         retention.append("'failed_jobs_days' => (int) env('FAILED_JOBS_RETENTION_DAYS', 30),")
-    if horizon:
+    if horizon and missing("horizon:snapshot"):
         tasks.append("Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping();")
-    if telescope:
+    if telescope and missing("telescope:prune"):
+        imports.append("use Laravel\\Telescope\\Console\\PruneCommand;\n")
         tasks.append(
             "\n// Telescope is a require-dev package: its command does not exist in production.\n"
             "if (class_exists(PruneCommand::class)) {\n"
@@ -841,10 +914,11 @@ def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, ho
         )
         retention.append("'telescope_hours' => (int) env('TELESCOPE_PRUNE_HOURS', 48),")
 
-    imports = "use Illuminate\\Support\\Facades\\Schedule;\n"
-    if telescope:
-        imports += "use Laravel\\Telescope\\Console\\PruneCommand;\n"
-    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + imports, original, count=1)
+    if not tasks:
+        return
+
+    new_imports = "".join(line for line in imports if line not in original)
+    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + new_imports, original, count=1)
     if not count:
         raise RuntimeError("Could not find a `use` statement in routes/console.php to extend.")
     console_php.write_text(
@@ -1094,8 +1168,7 @@ def _build_inertia_project_zip_sync(
        sculpts the project according to the requested auth features (default: none).
        For Pest, the remaining PHPUnit tests are then converted with
        ``pest-plugin-drift`` (after chisel, which prunes tests by PHPUnit form).
-    6. Read the generated APP_KEY; render and write Docker scaffold files, plus
-       the ``ci_provider`` pipeline (``CI_TEMPLATES``) when one is selected.
+    6. Read the generated APP_KEY; render and write Docker scaffold files.
     7. Merge the Docker settings (DB → Docker service hostnames, Redis, etc.) into
        the starter kit's ``.env``, write the result as ``.env`` and ``.env.docker``,
        and git-ignore ``.env.docker`` (it holds the ``APP_KEY``).
@@ -1286,12 +1359,12 @@ def _build_inertia_project_zip_sync(
         _configure_vite_dev_server(project_dir)
         _configure_trusted_proxies(project_dir)
         _remove_preload_link_headers(project_dir)
-        if context.get("security_headers"):
-            _configure_security_headers(project_dir)
+        _configure_security_headers(project_dir)
+        _configure_stderr_log_stream(project_dir)
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
-        if context.get("scheduler"):
+        if context.get("housekeeping"):
             _schedule_housekeeping(
                 project_dir,
                 queue=context["queue"],
@@ -1358,9 +1431,7 @@ def _build_inertia_project_zip_sync(
 
         # ── 7. Write Docker scaffold files ────────────────────────────────────
         ctx = {**context, "app_key": app_key, "app_slug": app_name}
-        ci_template = CI_TEMPLATES.get(context.get("ci_provider", "none"))
-        to_render = [*templates, ci_template] if ci_template else templates
-        for template_path, dest_path, *extra in to_render:
+        for template_path, dest_path, *extra in templates:
             rendered = _jinja_env.get_template(template_path).render({**ctx, **(extra[0] if extra else {})})
             dest = project_dir / dest_path
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1374,7 +1445,7 @@ def _build_inertia_project_zip_sync(
         env_docker = _merge_env(kit_env, overrides)
         (project_dir / ".env.docker").write_text(env_docker)
         (project_dir / ".env").write_text(env_docker)  # ready for docker compose
-        examples = [spec[1] for spec in to_render if spec[1].startswith(".env.") and spec[1].endswith(".example")]
+        examples = [spec[1] for spec in templates if spec[1].startswith(".env.") and spec[1].endswith(".example")]
         _gitignore(project_dir, ".env.docker", *(name.removesuffix(".example") for name in examples))
 
         # ── 8. Zip the project ────────────────────────────────────────────────

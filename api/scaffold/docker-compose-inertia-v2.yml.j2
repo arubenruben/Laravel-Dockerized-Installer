@@ -2,8 +2,8 @@
 # Laravel + Inertia.js ({{ starter_kit | replace('-', ' ') | title }}) — Docker Compose stack
 x-app-environment: &app-environment
   APP_ENV: local
-{% if db == 'mysql' %}
-  DB_CONNECTION: mysql
+{% if db in ('mysql', 'mariadb') %}
+  DB_CONNECTION: {{ db }}
   DB_HOST: db
   DB_PORT: 3306
   DB_DATABASE: laravel
@@ -105,7 +105,7 @@ services:
 
 {% if scheduler %}
   # Runs the tasks scheduled in routes/console.php. `schedule:work` starts a fresh PHP
-  # process every minute, so edits are picked up without restarting it.
+  # process every minute, so code edits are picked up without restarting it.
   scheduler:
     image: {{ app_slug }}-dev
     # Built by `app` above.
@@ -192,6 +192,30 @@ services:
       - db_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "laravel", "-d", "laravel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+{% elif db == 'mariadb' %}
+  db:
+    image: mariadb:12.3
+    container_name: {{ app_slug }}_db
+    restart: unless-stopped
+    environment:
+      MARIADB_DATABASE: laravel
+      MARIADB_USER: laravel
+      MARIADB_PASSWORD: secret
+      MARIADB_ROOT_PASSWORD: rootsecret
+      # Upgrade the data when a newer image starts on it.
+      MARIADB_AUTO_UPGRADE: "1"
+    ports:
+      # Only this machine can connect: the password is a well-known one. Set DB_HOST_PORT
+      # if 3306 is taken.
+      - "127.0.0.1:${DB_HOST_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 5
