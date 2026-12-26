@@ -16,7 +16,7 @@ from services import installer_service
 DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 REQUIRED = {
     "APP_KEY": "base64:abc", "APP_URL": "https://app.example.com", "DB_PASSWORD": "x",
-    "DB_ROOT_PASSWORD": "x", "REDIS_PASSWORD": "x",
+    "REDIS_PASSWORD": "x",
     "MAIL_HOST": "smtp.example.com",
     "MAIL_PORT": "587",
     "MAIL_USERNAME": "mail-user",

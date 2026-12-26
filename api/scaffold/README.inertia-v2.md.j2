@@ -231,6 +231,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
 | `APP_KEY` | yes | — | Laravel's encryption key. Generate one for each environment, e.g. `echo "base64:$(openssl rand -base64 32)"`, rather than reusing the development key from `.env` |
+| `APP_PREVIOUS_KEYS` | no | — | Keys that `APP_KEY` replaced, separated by commas; see [Deploying with Portainer](#deploying-with-portainer) |
 | `APP_URL` | yes | — | Public URL of the environment, e.g. `https://app.example.com`. Every link the app generates starts with it, whatever host the request came in on, so it must be the address users type |
 | `TRUSTED_PROXIES` | no | the private and loopback ranges | Comma-separated addresses or CIDR ranges of the reverse proxies whose `X-Forwarded-*` headers the app believes; see [Reverse proxy and TLS](#reverse-proxy-and-tls) |
 | `LOG_CHANNEL`, `LOG_LEVEL` | no | `stderr`, `info` (staging: `debug`) | Where Laravel logs to, and the least important level it writes; see [Logs](#logs) |
@@ -238,7 +239,6 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 | `SESSION_SECURE_COOKIE` | no | `true` | Browsers send the session cookie over https only. Set it to `false` only for a deploy that is reached over plain http, such as a trial on `http://localhost`: with `true`, logging in fails there |
 | `SECURITY_HEADERS` | no | `false` | Set it to `true` to make the app add security headers to every response, unless the reverse proxy already sends them; see [Security headers](#security-headers) |
 {% if db == 'mysql' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MySQL user, which the `db` container creates with it |
-| `DB_ROOT_PASSWORD` | yes | — | Password of the MySQL `root` user |
 {% elif db == 'postgres' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` PostgreSQL user, which the `db` container creates with it |
 {% elif db == 'mariadb' %}| `DB_PASSWORD` | yes | — | Password of the `laravel` MariaDB user, which the `db` container creates with it |
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
@@ -285,6 +285,29 @@ docker compose -f docker-compose.prod.yml up -d --no-build
 {% if ci_provider != 'none' %}These stacks never build the image. Compose would do so whenever it cannot find the tag, and run the code on the host under the name of another commit; here a mistyped tag or a missing `APP_IMAGE` stops the deploy with an error. To try an image that CI did not build, build it yourself with `docker build -t {{ app_slug }}:local .` and deploy it with `IMAGE_TAG=local` and without `APP_IMAGE` or `pull`.
 
 {% endif %}{% if proxy_network %}Neither stack publishes a host port, so `APP_PORT` has no effect: `app` is reached through the reverse proxy on the `{{ proxy_network }}` network (see [Reverse proxy and TLS](#reverse-proxy-and-tls)).{% else %}Both stacks listen on the host port `APP_PORT`, which defaults to `8000` for production and `8001` for staging so they can start together; set `APP_PORT` to move either.{% endif %}
+
+### Deploying with Portainer
+
+Create a stack from the repository, with `docker-compose.prod.yml` as the Compose path{% if ci_provider != 'none' %} (or paste the file){% else %} (pasting the file does not work: the stack builds the image from the repository){% endif %}, and add the variables under *Environment variables*. Put single quotes around a value that contains a `$` (`'pa$ss'`): without them the part from the `$` on is lost, without an error. Portainer keeps these values, and anyone who can open the stack or a container's details there can read them. So add only what this project needs:
+
+- **Secrets:** `APP_KEY`{% if db != 'sqlite' %}, `DB_PASSWORD`{% endif %}{% if queue == 'redis' %}, `REDIS_PASSWORD`{% endif %}, `MAIL_USERNAME`, `MAIL_PASSWORD`.
+- **Settings:** `APP_URL`{% if ci_provider != 'none' %}, `IMAGE_TAG`, `APP_IMAGE`{% endif %}, `MAIL_HOST`, `MAIL_PORT`, `MAIL_FROM_ADDRESS`, and any optional variable you want to change.
+
+Never add:
+
+- `env_file: stack.env`. It hands every variable of the stack to every service. In the Compose files each service names the variables it gets, so it only has its own secrets.
+- The password of someone's account in the app. Nothing in the project reads one: people choose their own when they register or through a password-reset link.
+
+If someone may have read the variables, replace the secrets:
+
+- `APP_KEY`: move the old key to `APP_PREVIOUS_KEYS` and set a new one. Sessions and encrypted data stay readable. Remove the old key once nothing encrypted with it is left, such as the secrets of users with two-factor authentication: without it those users cannot log in.
+{%- if db != 'sqlite' %}
+- `DB_PASSWORD`: change it in the database (as `laravel`: `{% if db == 'mysql' %}ALTER USER 'laravel'@'%' IDENTIFIED BY '…'{% elif db == 'mariadb' %}SET PASSWORD = PASSWORD('…'){% else %}ALTER USER laravel PASSWORD '…'{% endif %}`), then in Portainer, and redeploy. The variable alone only sets it in a new, empty volume.
+{%- endif %}
+{%- if queue == 'redis' %}
+- `REDIS_PASSWORD`: change it in Portainer and redeploy.
+{%- endif %}
+- `MAIL_PASSWORD`: create a new one at the mail provider.
 
 ### Commands after a deploy
 
@@ -452,7 +475,7 @@ On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories,
 ### Moving to another database version
 
 {% if db == 'mysql' -%}
-The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump`). MySQL only upgrades from one long-term support release to the next, without skipping any.
+The stacks use MySQL 8.4, a long-term support release. A newer image upgrades the data in `db_data` when it starts, and an older one can no longer read it afterwards, so make a dump first (`mysqldump --no-tablespaces`, since the `laravel` user may not read those). MySQL only upgrades from one long-term support release to the next, without skipping any.
 {%- elif db == 'mariadb' -%}
 The stacks use MariaDB 12.3, a long-term support release. A newer image upgrades the data in `db_data` when it starts (`MARIADB_AUTO_UPGRADE`), and an older one may no longer read it afterwards, so make a dump first (`mariadb-dump`). Do not start a MySQL image on a MariaDB volume, or the other way round: move the data with a dump.
 {%- else -%}

@@ -15,7 +15,7 @@ from services import installer_service
 
 DEPLOY_STACKS = ["docker-compose.stage.yml", "docker-compose.prod.yml"]
 EXAMPLES = {stack: f".env.{stack.split('.')[1]}.example" for stack in DEPLOY_STACKS}
-SECRETS = {"APP_KEY", "DB_PASSWORD", "DB_ROOT_PASSWORD", "REDIS_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD"}
+SECRETS = {"APP_KEY", "DB_PASSWORD", "REDIS_PASSWORD", "MAIL_USERNAME", "MAIL_PASSWORD", "APP_PREVIOUS_KEYS"}
 PROJECTS = [
     {"db": "mysql", "queue": "redis", "horizon": "true", "ci_provider": "github"},
     {"db": "postgres", "queue": "database", "ci_provider": "gitlab", "locale": "pt"},
@@ -111,7 +111,7 @@ def test_the_defaults_shown_are_the_defaults_used(client, tmp_path, stack, param
 def test_compose_names_each_required_variable_that_is_missing(client, tmp_path, stack):
     files = _files(client, **PROJECTS[0])
     (tmp_path / stack).write_text(files[stack])
-    required = re.findall(r"^([A-Z][A-Z0-9_]*)=$", files[EXAMPLES[stack]], re.M)
+    required = set(re.findall(r"^([A-Z][A-Z0-9_]*)=$", files[EXAMPLES[stack]], re.M))
     assert "IMAGE_TAG" in required
 
     for missing in required:

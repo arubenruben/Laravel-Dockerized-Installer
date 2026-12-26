@@ -39,7 +39,6 @@ REQUIRED = {
     "APP_KEY": "base64:abc",
     "APP_URL": "https://app.example.com",
     "DB_PASSWORD": "db-secret",
-    "DB_ROOT_PASSWORD": "root-secret",
     "REDIS_PASSWORD": "redis-secret",
     "MAIL_HOST": "smtp.example.com",
     "MAIL_PORT": "587",

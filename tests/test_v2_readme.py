@@ -363,8 +363,8 @@ def test_variable_table_lists_every_variable_of_the_deploy_stacks(client, db, qu
     assert documented == referenced - covered_by_the_limits_row
     assert documented_required == required
     assert required == {"APP_KEY", "APP_URL"} | ({"DB_PASSWORD"} if db != "sqlite" else set()) | (
-        {"DB_ROOT_PASSWORD"} if db == "mysql" else set()
-    ) | ({"REDIS_PASSWORD"} if queue == "redis" else set()) | MAIL_REQUIRED
+        {"REDIS_PASSWORD"} if queue == "redis" else set()
+    ) | MAIL_REQUIRED
     assert not MAIL_REQUIRED & _placeholders(_text(archive, "docker-compose.stage.yml"))[1]
 
 
@@ -395,16 +395,16 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
     archive = _get_project(client, db="mysql", queue="redis", app_port="9090")
     compose = _text(archive, stack)
     project_env = _text(archive, ".env")
-    everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n"
+    everything = "APP_KEY=k\nAPP_URL=https://prod.example.com\nDB_PASSWORD=p\nREDIS_PASSWORD=x\n"
     everything += "".join(f"{name}=x\n" for name in sorted(MAIL_REQUIRED - {"MAIL_PASSWORD"})) + "MAIL_PASSWORD=x\n"
 
     # The generated `.env` is read when no --env-file is given, and its dev values satisfy the guards
-    # for APP_KEY, APP_URL and DB_PASSWORD. DB_ROOT_PASSWORD and REDIS_PASSWORD are not in it.
+    # for APP_KEY, APP_URL and DB_PASSWORD. REDIS_PASSWORD is not in it.
     result = _compose_config(tmp_path, compose, None, dot_env=project_env)
     assert result.returncode != 0
     assert re.search(r"required variable \w+ is missing", result.stderr), result.stderr
     partial = _compose_config(
-        tmp_path, compose, None, dot_env=project_env + "\nDB_ROOT_PASSWORD=r\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
+        tmp_path, compose, None, dot_env=project_env + "\nREDIS_PASSWORD=x\n" + everything.partition("REDIS_PASSWORD=x\n")[2]
     )
     assert partial.returncode == 0, partial.stderr
     assert "APP_URL: http://localhost:9090" in partial.stdout
@@ -472,6 +472,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "### Environment variables",
         "### Email",
         "### Deploying",
+        "### Deploying with Portainer",
         "### Commands after a deploy",
         "### Frontend variables (`VITE_*`)",
     ]
