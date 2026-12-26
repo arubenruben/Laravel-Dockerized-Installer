@@ -491,7 +491,7 @@ Staging and production keep their state in named volumes, so `docker compose -f 
 {% if queue == 'redis' -%}
 | `redis_data` | `/data` | Redis persistence (queued jobs) |
 {% endif %}
-On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories, gives `www-data` (the user {% if background %}php-fpm and `{{ background | join('` and `') }}` run{% else %}php-fpm runs{% endif %} as) ownership of whatever is not already its own, and creates the `public/storage` link, so files on the `public` disk are served at `/storage/<name>`. Run commands that write to `storage/` as that user (`docker compose exec -u www-data app php artisan …`); anything left root-owned is fixed on the next boot.
+On every boot `docker/prod.entrypoint.sh` re-creates the `storage/` directories, gives `www-data` (the user {% if background %}php-fpm and `{{ background | join('` and `') }}` run{% else %}php-fpm runs{% endif %} as) ownership of whatever is not already its own, and creates the `public/storage` link, so files on the `public` disk are served at `/storage/<name>`, except PHP files: nginx answers those with `404`. Run commands that write to `storage/` as that user (`docker compose exec -u www-data app php artisan …`); anything left root-owned is fixed on the next boot.
 {%- if db != 'sqlite' %}
 
 ### Moving to another database version
