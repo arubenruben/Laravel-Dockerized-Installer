@@ -7,9 +7,6 @@ services:
       - "${HOST_PORT:-8000}:8000"
     environment:
       PYTHONUNBUFFERED: "1"
-      # Optional: raises GitHub's rate limit for the Laravel version list from 60 to 5000
-      # requests an hour. A token without any permission is enough.
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       # Limits on project generation; the README explains them.
       MAX_CONCURRENT_BUILDS: ${MAX_CONCURRENT_BUILDS:-2}
       GENERATION_RATE_LIMIT: ${GENERATION_RATE_LIMIT:-0}

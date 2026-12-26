@@ -1,5 +1,5 @@
 """
-The Laravel version list against a GitHub that fails, recovers, or asks for a token.
+The Laravel version list against a GitHub that fails and recovers.
 
 Only ``/v1/release`` needs the list: the API has to start, and stay up, without it.
 """
@@ -48,7 +48,6 @@ def github(monkeypatch, tmp_path):
     monkeypatch.setattr(github_service, "_CACHE_FILE", str(tmp_path / "versions.json"))
     monkeypatch.setattr(github_service, "_version_enum", None)
     monkeypatch.setattr(app, "openapi_schema", None)
-    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     return fake
 
 
@@ -210,16 +209,3 @@ def test_every_page_is_read(github):
 
     assert _available() == github.versions
     assert len(github.requests) == 3
-
-
-# ── Authentication ───────────────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("token, expected", [("secret", "Bearer secret"), ("", None), (None, None)])
-def test_the_token_is_sent_only_when_set(github, monkeypatch, token, expected):
-    if token is not None:
-        monkeypatch.setenv("GITHUB_TOKEN", token)
-
-    asyncio.run(github_service.refresh_versions())
-
-    assert github.requests[0].headers.get("Authorization") == expected
