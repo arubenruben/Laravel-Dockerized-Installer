@@ -47,6 +47,7 @@ VARIABLE_SUFFIXES = ["CPU_LIMIT", "MEM_LIMIT", "CPU_RESERVATION", "MEM_RESERVATI
 # (prefix, CPU limit, memory limit, CPU reservation, memory reservation)
 APP = ("APP_", "1.0", "512M", "0.25", "256M")
 WORKER = ("WORKER_", "1.0", "512M", "0.25", "256M")
+SCHEDULER = ("SCHEDULER_", "0.5", "256M", "0.1", "128M")
 POSTGRES = ("DB_", "1.0", "512M", "0.25", "256M")
 MYSQL = ("DB_", "1.0", "1G", "0.25", "512M")
 REDIS = ("REDIS_", "0.5", "256M", "0.1", "128M")
@@ -57,6 +58,7 @@ def _expected_limits(db: str, queue: str) -> dict[str, tuple[str, str, str, str,
     services = {"app": APP}
     if queue != "sync":
         services["worker"] = WORKER
+    services["scheduler"] = SCHEDULER  # on by default
     if db != "sqlite":
         services["db"] = MYSQL if db == "mysql" else POSTGRES
     if queue == "redis":
@@ -172,7 +174,7 @@ def test_header_documents_the_variables_and_the_cgroup_workaround(client, stack)
 
     assert "<PREFIX>CPU_LIMIT" in prose and "<PREFIX>MEM_LIMIT" in prose
     assert "<PREFIX>CPU_RESERVATION" in prose and "<PREFIX>MEM_RESERVATION" in prose
-    assert "(APP_, WORKER_, DB_, REDIS_)" in prose
+    assert "(APP_, WORKER_, SCHEDULER_, DB_, REDIS_)" in prose
     assert "cannot enter cgroupv2 ... in threaded mode" in prose
     assert all(line.startswith("#") or not line for line in header.splitlines())
 
@@ -262,6 +264,7 @@ def test_config_resolves_the_default_limits(client, tmp_path, stack, db, db_numb
     assert {name: _numbers(service) for name, service in services.items()} == {
         "app": (1, 512, 0.25, 256),
         "worker": (1, 512, 0.25, 256),
+        "scheduler": (0.5, 256, 0.1, 128),
         "db": db_numbers,
         "redis": (0.5, 256, 0.1, 128),
     }
@@ -283,6 +286,7 @@ def test_config_takes_every_variable_of_every_service_from_the_environment(clien
     values = {
         "APP_": ("2", "2G", "0.5", "1G"),
         "WORKER_": ("1.5", "768M", "0.3", "384M"),
+        "SCHEDULER_": ("0.6", "300M", "0.2", "150M"),
         "DB_": ("3", "4G", "1", "2G"),
         "REDIS_": ("0.75", "320M", "0.2", "160M"),
     }  # in VARIABLE_SUFFIXES order
@@ -296,6 +300,7 @@ def test_config_takes_every_variable_of_every_service_from_the_environment(clien
     assert {name: _numbers(service) for name, service in services.items()} == {
         "app": (2, 2048, 0.5, 1024),
         "worker": (1.5, 768, 0.3, 384),
+        "scheduler": (0.6, 300, 0.2, 150),
         "db": (3, 4096, 1, 2048),
         "redis": (0.75, 320, 0.2, 160),
     }

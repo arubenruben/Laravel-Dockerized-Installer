@@ -293,7 +293,7 @@ def test_sync_has_no_worker_and_no_redis_in_any_stack(client, stack, db):
     archive = _get_project(client, db=db, queue="sync")
     compose = _compose(archive, stack)
 
-    assert set(compose["services"]) <= {"app", "vite", "db"}
+    assert set(compose["services"]) <= {"app", "vite", "db", "scheduler"}
     assert compose["services"]["app"]["environment"]["QUEUE_CONNECTION"] == "sync"
     text = archive.read(ROOT + stack).decode()
     for leftover in ("worker", "redis", "REDIS", "WORKER_STOP_GRACE_PERIOD"):

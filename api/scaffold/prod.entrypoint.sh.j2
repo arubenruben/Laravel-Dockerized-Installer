@@ -11,9 +11,9 @@
 #   sh docker/prod.entrypoint.sh <command…>
 #       Worker mode, e.g. `sh docker/prod.entrypoint.sh php artisan queue:work`:
 #       runs <command> as www-data instead of starting php-fpm + nginx. The
-#       worker service reuses the app image but skips migrations: the compose
-#       files make it wait for a healthy `app`, which only happens once they
-#       have run. `exec` keeps the command as PID 1, so `docker stop`'s SIGTERM
+#       worker and scheduler services reuse the app image but skip migrations:
+#       the compose files make them wait for a healthy `app`, which only
+#       happens once they have run. `exec` keeps the command as PID 1, so `docker stop`'s SIGTERM
 #       reaches it and queue:work (or Horizon) can finish its current job
 #       before exiting.
 #

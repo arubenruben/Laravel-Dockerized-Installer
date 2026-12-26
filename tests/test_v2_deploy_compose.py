@@ -249,7 +249,7 @@ def test_readme_documents_both_deploy_paths_and_the_project_names(client):
 
 
 def test_readme_says_worker_reuses_the_image_only_when_there_is_a_worker(client):
-    with_worker = _text(_get_project(client, queue="redis"), "README.md")
+    with_worker = _text(_get_project(client, queue="redis", scheduler="false"), "README.md")
     without = _text(_get_project(client, queue="sync"), "README.md")
 
     assert "`worker` reuses it" in with_worker

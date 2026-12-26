@@ -26,6 +26,8 @@ CONTEXT = {
     "queue": "database",
     "horizon": False,
     "worker_queues": "default",
+    "housekeeping": False,
+    "scheduler": True,
     "app_name": "demo",
     "starter_kit": "react",
     "auth_provider": "laravel",

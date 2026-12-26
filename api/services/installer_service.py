@@ -610,6 +610,83 @@ def _configure_telescope_dev_only(project_dir: Path) -> None:
 _ENV_LINE_RE = re.compile(r"^\s*(?P<comment>#\s*)?(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_.]*)=")
 
 
+_RETENTION_CONFIG_HEAD = """<?php
+
+return [
+
+    /*
+    |--------------------------------------------------------------------------
+    | Data Retention
+    |--------------------------------------------------------------------------
+    |
+    | How long the housekeeping tasks scheduled in routes/console.php keep
+    | records that otherwise pile up forever.
+    |
+    */
+"""
+
+
+def _schedule_housekeeping(project_dir: Path, *, queue: str, telescope: bool, horizon: bool) -> None:
+    """
+    Schedule the pruning of tables that grow forever, and write the retention periods it uses.
+
+    Appends to ``routes/console.php``, which the ``scheduler`` service runs, and creates
+    ``config/retention.php`` when a task needs it. What the kit schedules itself stays (the teams
+    kits delete expired invitations), and a command that is already scheduled is not added again.
+    """
+    console_php = project_dir / "routes" / "console.php"
+    if not console_php.is_file():
+        return
+    original = console_php.read_text()
+
+    def missing(command: str) -> bool:
+        return f"'{command}'" not in original
+
+    tasks = []
+    if missing("model:prune"):
+        tasks.append("Schedule::command('model:prune')->daily()->withoutOverlapping();")
+    retention = []
+    imports = ["use Illuminate\\Support\\Facades\\Schedule;\n"]
+    if queue != "sync":
+        hours = "['--hours' => config()->integer('retention.failed_jobs_days') * 24]"
+        tasks += [
+            f"Schedule::command('queue:{command}', {hours})->daily()->withoutOverlapping();"
+            for command in ("prune-failed", "prune-batches")
+            if missing(f"queue:{command}")
+        ]
+        retention.append("'failed_jobs_days' => (int) env('FAILED_JOBS_RETENTION_DAYS', 30),")
+    if horizon and missing("horizon:snapshot"):
+        tasks.append("Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping();")
+    if telescope and missing("telescope:prune"):
+        imports.append("use Laravel\\Telescope\\Console\\PruneCommand;\n")
+        tasks.append(
+            "\n// Telescope is a require-dev package: its command does not exist in production.\n"
+            "if (class_exists(PruneCommand::class)) {\n"
+            "    Schedule::command('telescope:prune', ['--hours' => config()->integer('retention.telescope_hours')])\n"
+            "        ->daily()->withoutOverlapping();\n"
+            "}"
+        )
+        retention.append("'telescope_hours' => (int) env('TELESCOPE_PRUNE_HOURS', 48),")
+
+    if not tasks:
+        return
+
+    new_imports = "".join(line for line in imports if line not in original)
+    patched, count = _LAST_USE_STATEMENT_RE.subn(lambda match: match.group(1) + new_imports, original, count=1)
+    if not count:
+        raise RuntimeError("Could not find a `use` statement in routes/console.php to extend.")
+    console_php.write_text(
+        patched.rstrip("\n")
+        + "\n\n// Housekeeping, run by the `scheduler` service. List it with `php artisan schedule:list`.\n"
+        + "\n".join(tasks)
+        + "\n"
+    )
+    if retention:
+        config = project_dir / "config" / "retention.php"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(_RETENTION_CONFIG_HEAD + "\n    " + "\n\n    ".join(retention) + "\n\n];\n")
+
+
 def _split_lines(text: str) -> list[str]:
     """Split on ``\\n`` / ``\\r\\n`` only: ``str.splitlines`` also cuts at form feeds and the like."""
     lines = re.split(r"\r?\n", text)
@@ -975,6 +1052,13 @@ def _build_inertia_project_zip_sync(
         # Each of these two goes to the top of boot(), so the scheme ends up first.
         _configure_root_url(project_dir)
         _configure_force_https_scheme(project_dir)
+        if context.get("housekeeping"):
+            _schedule_housekeeping(
+                project_dir,
+                queue=context["queue"],
+                telescope=context["telescope"],
+                horizon=context["horizon"],
+            )
         npm_install = ["npm", "install"]
         if font_packages:
             npm_install += ["--save-dev", *font_packages]

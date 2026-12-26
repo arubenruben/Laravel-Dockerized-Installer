@@ -193,6 +193,21 @@ async def new_inertia(
             "strictly in order. No effect with `queue=sync`."
         ),
     ),
+    scheduler: bool = Query(
+        default=True,
+        description=(
+            "Add a `scheduler` service to every stack that runs the tasks in `routes/console.php` "
+            "(`php artisan schedule:work`). Without it nothing scheduled ever runs."
+        ),
+    ),
+    housekeeping: bool = Query(
+        default=False,
+        description=(
+            "Schedule housekeeping in `routes/console.php`: deleting old failed jobs, finished batches "
+            "and Telescope entries, `model:prune`, and Horizon's metrics, as the other options require. "
+            "Requires `scheduler=true`."
+        ),
+    ),
     telescope: bool = Query(
         default=False,
         description=(
@@ -265,6 +280,8 @@ async def new_inertia(
 
     if horizon and queue != "redis":
         raise HTTPException(status_code=422, detail="horizon=true requires queue=redis.")
+    if housekeeping and not scheduler:
+        raise HTTPException(status_code=422, detail="housekeeping=true requires scheduler=true.")
 
     template_context = {
         "php_version": php_version,
@@ -279,6 +296,8 @@ async def new_inertia(
         "queue": queue,
         "horizon": horizon,
         "worker_queues": worker_queues,
+        "scheduler": scheduler,
+        "housekeeping": housekeeping,
         "app_name": app_name,
         "starter_kit": starter_kit,
         "auth_provider": auth_provider,

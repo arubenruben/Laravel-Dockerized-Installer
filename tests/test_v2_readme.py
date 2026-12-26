@@ -304,7 +304,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         if "build" in service:
             assert dockerfile.startswith("FROM php:8.5-fpm-alpine\n")
             assert "php:8.5-fpm-alpine" in image
-        elif name == "worker":
+        elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
         elif name == "vite":
             assert image.startswith(f"{service['image']},") and service["image"] == "php:8.5-cli-alpine"
@@ -323,7 +323,7 @@ def test_the_readme_no_longer_claims_a_node_image_or_an_unconditional_redis(clie
 
 # ── The variable table matches the staging/production stacks ──────────────────
 
-LIMIT_VARIABLE = re.compile(r"(APP|WORKER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
+LIMIT_VARIABLE = re.compile(r"(APP|WORKER|SCHEDULER|DB|REDIS)_(CPU|MEM)_(LIMIT|RESERVATION)")
 
 
 def _placeholders(compose_text: str) -> tuple[set[str], set[str]]:
@@ -443,15 +443,17 @@ def test_the_readme_describes_how_compose_reads_env_files(client, tmp_path, stac
 
 
 @pytest.mark.parametrize(
-    ("queue", "sentence"),
+    ("queue", "scheduler", "sentence"),
     [
-        ("sync", "run `docker compose restart app`: the running server keeps the values it started with."),
-        ("redis", "run `docker compose restart app worker`: the running server and worker keep the values they started with."),
+        ("sync", "false", "run `docker compose restart app`: the running server keeps the values it started with."),
+        ("sync", "true", "run `docker compose restart app scheduler`: the running containers keep the values they started with."),
+        ("redis", "false", "run `docker compose restart app worker`: the running containers keep the values they started with."),
+        ("redis", "true", "run `docker compose restart app worker scheduler`: the running containers keep the values they started with."),
     ],
 )
-def test_readme_says_a_changed_env_value_needs_a_restart(client, queue, sentence):
-    """`artisan serve --no-reload` and the worker don't see a changed `.env` value until they restart."""
-    readme = _text(_get_project(client, queue=queue), "README.md")
+def test_readme_says_a_changed_env_value_needs_a_restart(client, queue, scheduler, sentence):
+    """`artisan serve --no-reload`, the worker and the scheduler don't see a changed `.env` value until they restart."""
+    readme = _text(_get_project(client, queue=queue, scheduler=scheduler), "README.md")
 
     assert f"After changing any other variable in `.env`, {sentence}" in readme
 
