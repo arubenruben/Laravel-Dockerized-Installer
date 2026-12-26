@@ -28,17 +28,17 @@ Telescope: `http://localhost:{{ app_port }}/telescope`{% endif %}
 | File / Folder | Purpose |
 |---|---|
 | `app/`, `config/`, `routes/`, … | Full Laravel project source |
-| `Dockerfile` | PHP {{ php_version }}-fpm image; builds assets and installs dependencies at build time, serves via nginx + php-fpm |
+| `Dockerfile` | PHP {{ php_version }}-fpm image, built in stages: `dev` for development, and the one staging and production run, with the dependencies and built assets but without Node.js or Composer. It serves via nginx + php-fpm |
 | `docker-compose.yml` | Dev stack: app (`php artisan serve`) + Vite dev server{% if queue != 'sync' %} + queue worker (`{{ 'horizon' if horizon else 'queue:listen' }}`){% endif %}{% if scheduler %} + scheduler{% endif %}{% if db != 'sqlite' %} + {{ db }}{% endif %}{% if queue == 'redis' %} + redis{% endif %} |
 | `docker-compose.stage.yml` | Staging stack (Compose project `{{ app_slug }}-stage`): nginx + php-fpm{% if queue != 'sync' %} + queue worker{% endif %}{% if scheduler %} + scheduler{% endif %}, no source mount or Vite sidecar |
 | `docker-compose.prod.yml` | Production stack (Compose project `{{ app_slug }}-prod`): same services as staging, `APP_ENV=production` |
 | `docker/nginx.conf` | nginx vhost (FastCGI → php-fpm), request body limit, FastCGI header buffers and request log |
-| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits and `expose_php`; installed as `conf.d/zz-app.ini` |
-| `docker/php/fpm.conf` | php-fpm settings (leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
+| `docker/php/app.ini` | PHP upload limits (`upload_max_filesize`, `post_max_size`), `memory_limit`, request-parsing limits, OPcache and `expose_php`; installed as `conf.d/zz-app.ini` |
+| `docker/php/fpm.conf` | php-fpm settings (number of processes; leaves request logging to nginx); installed as `php-fpm.d/zzz-app.conf` |
 | `docker/dev.entrypoint.sh` | Dev-only entrypoint: composer install, `public/storage` link, wait-for-DB/migrate, wait-for-Vite, `php artisan serve` |
-| `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
+| `docker/prod.entrypoint.sh` | Stage/prod entrypoint: prepares `storage/` (directories, `www-data` ownership, `public/storage` link{% if db == 'sqlite' %}, SQLite file{% endif %}), caches config, routes, events and views, wait-for-DB/migrate as `www-data`, then php-fpm + nginx. Given a command (`sh docker/prod.entrypoint.sh php artisan …`), it prepares storage and the caches and runs the command as `www-data` instead{% if background %} (used by `{{ background | join('` and `') }}`){% endif %} |
 | `tests/Feature/Deploy/DeployConfigTest.php` | Checks that the Docker files and Laravel's config still agree: variables, {% if queue != 'sync' %}queue timeouts, {% endif %}upload limits |
-| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, SQLite databases and local uploads out of the image |
+| `.dockerignore` | Keeps `.git`, `node_modules`, `vendor`, `public/build`, `.env*` (except `.env.example`, which the build reads), log files, dev-server files, caches, SQLite databases and local uploads out of the image |
 | `.env` | The starter kit's environment with the Docker settings applied and a generated `APP_KEY` |
 | `.env.stage.example`, `.env.prod.example` | Every variable of the staging and production stacks, required and optional, with the secrets apart; see [Environment variables](#environment-variables) |
 | `.env.docker` | Backup copy of the Docker environment file; listed in `.gitignore`, since it holds the `APP_KEY` |
@@ -242,6 +242,7 @@ Every `docker compose` command evaluates the Compose file, `exec`, `logs` and `d
 {% endif %}{% if queue == 'redis' %}| `REDIS_PASSWORD` | yes | — | Password of the `redis` service, which `app` and `{{ background | join('` and `') }}` use to connect |
 {% endif %}| `APP_NAME` | no | the name the project was generated with | Application name |
 | `APP_LOCALE`, `APP_FALLBACK_LOCALE` | no | `{{ locale }}` | Locale and fallback locale |
+| `PHP_FPM_MAX_CHILDREN` | no | `10` | Requests `app` handles at the same time; see [Caches and PHP processes](#caches-and-php-processes) |
 | `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS` | production | staging: `127.0.0.1`, `2525`, none, none, `hello@example.com` | The mail server, the account there and the sender; see [Email](#email) |
 | `MAIL_MAILER` | no | `smtp` (production), `log` (staging) | How the app sends email |
 | `MAIL_SCHEME`, `MAIL_FROM_NAME` | no | chosen by the port, the app's name | See [Email](#email) |
@@ -319,6 +320,12 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml exec -u www-data 
 ```
 
 Output such as a generated password appears only in your terminal, and nothing in the entrypoint runs these commands, so it never lands in a persisted deploy log.
+
+### Caches and PHP processes
+
+Each container caches the config, routes, events and views when it starts (`php artisan optimize`), and PHP keeps the compiled code in memory without checking the files again. So a changed variable or file takes effect in a new container, which `up -d` creates, not after editing a file inside a running one. In the code, read a variable with `config()`, and use `env()` only in the files in `config/`. In development nothing is cached, and an edited file takes effect on the next request.
+
+`app` handles `PHP_FPM_MAX_CHILDREN` requests at the same time, and others wait. All of them share the container's memory limit, and one request may use up to 256 MB (`memory_limit` in `docker/php/app.ini`), although most use a small part of that. Raise `APP_MEM_LIMIT` along with it if the app does memory-heavy work, such as resizing images. The lowest value is 3.
 
 ### Frontend variables (`VITE_*`)
 

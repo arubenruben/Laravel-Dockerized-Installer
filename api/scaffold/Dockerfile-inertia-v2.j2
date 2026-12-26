@@ -1,46 +1,76 @@
-FROM php:{{ php_version }}-fpm-alpine
+FROM php:{{ php_version }}-fpm-alpine AS base
 
 # pcntl lets queue workers handle signals (graceful stop, job timeouts){% if horizon %} and is
 # required by Laravel Horizon (together with posix, which the base image already has){% endif %}.
-RUN apk add --no-cache \
-    bash curl zip unzip git nginx nodejs npm libpng-dev libjpeg-turbo-dev freetype-dev \
-    oniguruma-dev libxml2-dev su-exec && \
+# The base image already has the other extensions Laravel needs, such as mbstring, OPcache
+# and pdo_sqlite. The -dev packages are only needed to compile the extensions, so they go again.
+{%- set headers, libraries, driver = {
+    'mysql': ('', '', ' pdo_mysql'),
+    'mariadb': ('', '', ' pdo_mysql'),
+    'postgres': (' libpq-dev', ' libpq', ' pdo_pgsql'),
+    'sqlite': ('', '', ''),
+}[db] %}
+RUN apk add --no-cache bash curl nginx su-exec freetype libjpeg-turbo libpng{{ libraries }} && \
+    apk add --no-cache --virtual .build-deps \
+        freetype-dev libjpeg-turbo-dev libpng-dev{{ headers }} && \
     docker-php-ext-configure gd --with-freetype --with-jpeg && \
-{% if db in ('mysql', 'mariadb') %}
-    docker-php-ext-install pdo pdo_mysql mbstring gd xml bcmath opcache pcntl
-{% elif db == 'postgres' %}
-    apk add --no-cache postgresql-dev && \
-    docker-php-ext-install pdo pdo_pgsql mbstring gd xml bcmath opcache pcntl
-{% else %}
-    apk add --no-cache sqlite-dev && \
-    docker-php-ext-install pdo pdo_sqlite mbstring gd xml bcmath opcache pcntl
-{% endif %}
+    docker-php-ext-install -j"$(nproc)" gd bcmath pcntl{{ driver }} && \
+    apk del --no-network .build-deps
 
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY docker/nginx.conf /etc/nginx/http.d/default.conf
 # `zz-` sorts last in conf.d, so these values override the base image's ini files.
 COPY docker/php/app.ini /usr/local/etc/php/conf.d/zz-app.ini
 COPY docker/php/fpm.conf /usr/local/etc/php-fpm.d/zzz-app.conf
 
+# The code in the image never changes, so OPcache does not check for it (docker/php/app.ini).
+ENV PHP_OPCACHE_VALIDATE_TIMESTAMPS=0 PHP_FPM_MAX_CHILDREN=10
+
 WORKDIR /var/www/html
+
+
+FROM base AS composer
+RUN apk add --no-cache git unzip
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+
+# What docker-compose.yml runs: no code and no assets, which come from the project
+# directory and the Vite service.
+FROM composer AS dev
+ENV PHP_OPCACHE_VALIDATE_TIMESTAMPS=1
+EXPOSE 8000
+CMD ["sh", "docker/dev.entrypoint.sh"]
+
+
+# The dependencies are installed from the lock files alone, before the code is copied, so
+# a change in the code does not install them again.
+FROM composer AS vendor
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction --no-progress
+
+
+FROM composer AS assets
+RUN apk add --no-cache nodejs npm
+COPY package.json package-lock.json .npmrc* ./
+RUN npm ci
+COPY --from=vendor /var/www/html/vendor vendor
 COPY . .
+RUN composer dump-autoload --optimize --no-dev --no-interaction
+# A throwaway .env lets Laravel boot during `npm run build`: the Wayfinder Vite plugin
+# needs a running app to generate its typed route helpers. It stays in this stage.
+RUN cp .env.example .env && php artisan key:generate --ansi --force && npm run build
 
-RUN composer install --optimize-autoloader --no-dev --no-interaction
 
-# A throwaway .env (removed before the layer ends) lets Laravel boot during
-# `npm run build` — the Wayfinder Vite plugin needs a running app to
-# generate its typed route helpers.
-RUN cp .env.example .env && php artisan key:generate --ansi --force && \
-    npm install && npm run build && rm -f .env
+# The image that staging and production run. Node.js, Composer and node_modules stay behind.
+FROM base
+COPY --from=vendor /var/www/html/vendor vendor
+COPY . .
+COPY --from=assets /var/www/html/vendor/composer vendor/composer
+COPY --from=assets /var/www/html/vendor/autoload.php vendor/autoload.php
+COPY --from=assets /var/www/html/bootstrap/cache bootstrap/cache
+COPY --from=assets /var/www/html/public/build public/build
 
+# The entrypoint creates the other directories, once the volumes are mounted.
 RUN chown -R www-data:www-data storage bootstrap/cache
-
-# Storage/bootstrap dirs are created by the entrypoint at runtime after
-# the volume mount is in place. Invoked via `sh` (not directly) because the
-# bind mount in docker-compose.yml replaces this file with the host copy at
-# runtime, and zip extraction on some platforms (notably Windows) drops the
-# executable bit — running it as an argument to `sh` avoids depending on it.
-RUN chmod +x docker/dev.entrypoint.sh docker/prod.entrypoint.sh
 
 EXPOSE 80
 CMD ["sh", "docker/prod.entrypoint.sh"]

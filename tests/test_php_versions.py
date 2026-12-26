@@ -114,7 +114,7 @@ def test_the_images_use_the_version_verbatim_and_default_to_a_pinned_release(cli
     expected = version or "8.4.27"
 
     sapi = "fpm" if path == INERTIA else "cli"
-    assert files["Dockerfile"].startswith(f"FROM php:{expected}-{sapi}-alpine\n")
+    assert files["Dockerfile"].startswith(f"FROM php:{expected}-{sapi}-alpine")
     if path == INERTIA:
         vite = yaml.safe_load(files["docker-compose.yml"])["services"]["vite"]
         if vite["image"].startswith("php:"):

@@ -116,7 +116,7 @@ Invalid values are rejected with `422`: a `php_version` without the latest secur
 laravel-<app_slug>-inertia-<kit>-docker.zip
 └── <app_slug>/
     ├── app/, config/, routes/, …      ← full Laravel project source
-    ├── Dockerfile                     ← php-fpm + nginx image; dependencies and assets built in
+    ├── Dockerfile                     ← php-fpm + nginx image, built in stages; dependencies and assets built in
     ├── docker-compose.yml             ← dev: app (artisan serve) + vite + worker (+ db, redis)
     ├── docker-compose.stage.yml       ← staging stack (Compose project <app_slug>-stage)
     ├── docker-compose.prod.yml        ← production stack (Compose project <app_slug>-prod)
@@ -164,6 +164,8 @@ In the Docker files:
 - **Storage:** uploads (and the SQLite database, with `db=sqlite`) live in named volumes, shared by `app` and `worker`. On every boot the entrypoint recreates `storage/`, gives `www-data` ownership and creates the `public/storage` link; it also runs the migrations.
 - **Worker:** runs as `www-data` and gets `WORKER_STOP_GRACE_PERIOD` (default `90s`) to finish its job when stopped (`SIGTERM`, with an init process, so Horizon stops gracefully too); `QUEUE_WORKERS` sets how many run side by side; it starts once `app` is healthy, i.e. migrations have run.
 - **Configuration:** `APP_ENV`, `APP_DEBUG=false` and every runtime setting come from the environment; `APP_KEY`, `APP_URL` and the database and Redis passwords are required, and Compose refuses to start without them.
+- **Small image:** Node.js, npm, Composer and `node_modules` are only in the build stages. The dependencies are installed from the lock files before the code is copied, so a change in the code does not install them again.
+- **Caches:** config, routes, events and views are cached when a container starts, and OPcache keeps the compiled code without checking the files. `PHP_FPM_MAX_CHILDREN` sets how many requests are handled at the same time.
 - **Resource limits:** every staging/production service has CPU and memory limits and reservations, overridable per service.
 - **Telescope:** registered only when the package is installed, so the `--no-dev` image boots.
 

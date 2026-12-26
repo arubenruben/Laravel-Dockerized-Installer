@@ -50,13 +50,23 @@ chown www-data:www-data "$DB_DIR" "$DB_FILE"
 # on a large uploads volume.
 find storage bootstrap/cache ! -user www-data -exec chown www-data:www-data {} +
 
-# ── 2. Worker mode ───────────────────────────────────────────────────────────
+# ── 2. Cache config, routes, events and views ────────────────────────────────
+# Here, not while the image is built, because the config depends on this container's
+# environment. To change a variable, recreate the container (`docker compose up -d`).
+echo "==> Caching config, routes, events and views..."
+su-exec www-data php artisan optimize
+
+# ── 3. Worker mode ───────────────────────────────────────────────────────────
 if [ "$#" -gt 0 ]; then
     # The scheduler sends the output of the commands it runs to /dev/null, and with it
     # what they log to stderr. File descriptor 3 stays connected to the container's
     # output; config/logging.php reads this variable.
     exec 3>&2
     export LOG_STDERR_STREAM=php://fd/3
+    # Cached apart: a command started with `docker compose exec` has no descriptor 3, so
+    # it uses the cache above.
+    export APP_CONFIG_CACHE=bootstrap/cache/config-worker.php
+    su-exec www-data php artisan config:cache
     exec su-exec www-data "$@"
 fi
 
@@ -65,7 +75,7 @@ fi
 {% include "wait-for-db.sh.j2" %}
 
 {% endif %}
-# ── 3. Run migrations ────────────────────────────────────────────────────────
+# ── 4. Run migrations ────────────────────────────────────────────────────────
 # Once per start: if one fails, its own error is the last thing in the log.
 echo "==> Running database migrations..."
 su-exec www-data php artisan migrate --force --no-interaction

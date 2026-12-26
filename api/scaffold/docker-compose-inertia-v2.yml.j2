@@ -30,7 +30,9 @@ x-app-environment: &app-environment
 
 services:
   app:
-    build: .
+    build:
+      context: .
+      target: dev
 {% if background %}
     # Explicit image name so `{{ background | join('` and `') }}` can reuse this image instead of building it again.
 {% endif %}

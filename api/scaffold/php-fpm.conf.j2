@@ -6,3 +6,7 @@
 ; nginx already logs every request, with its real path. php-fpm would add a
 ; second line that only says "/index.php".
 access.log = /dev/null
+
+; The most requests PHP handles at the same time; others wait. At least 3, which is how
+; many idle processes php-fpm keeps (pm.max_spare_servers).
+pm.max_children = ${PHP_FPM_MAX_CHILDREN}

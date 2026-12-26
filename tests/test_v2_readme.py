@@ -299,7 +299,7 @@ def test_stack_table_images_and_ports_are_the_ones_in_the_compose_files(client, 
         assert ("host port" in dev_cell) == bool(ports), (name, dev_cell)
 
         if "build" in service:
-            assert dockerfile.startswith("FROM php:8.5-fpm-alpine\n")
+            assert dockerfile.startswith("FROM php:8.5-fpm-alpine AS base\n")
             assert "php:8.5-fpm-alpine" in image
         elif name in ("worker", "scheduler"):
             assert service["image"] == dev["app"]["image"] and image == "same image as app"
@@ -471,6 +471,7 @@ def test_the_staging_and_production_section_covers_what_the_issue_lists(client, 
         "### Deploying",
         "### Deploying with Portainer",
         "### Commands after a deploy",
+        "### Caches and PHP processes",
         "### Frontend variables (`VITE_*`)",
     ]
     for text in (
