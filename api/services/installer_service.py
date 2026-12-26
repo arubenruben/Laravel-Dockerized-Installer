@@ -1063,9 +1063,29 @@ def _format_code(project_dir: Path, env: dict) -> None:
         _run(["npm", "run", "check:fix"], cwd=project_dir, env=env, timeout=120)
 
 
+# What the commands may know of this process's environment. They run the code of hundreds of
+# packages, so everything else, such as a secret of the server, stays out.
+_PASSED_VARIABLE_RE = re.compile(
+    r"PATH|TZ|LANG|LANGUAGE|LC_\w+"
+    r"|(HTTP|HTTPS|ALL|NO)_PROXY|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS"
+    r"|COMPOSER_\w+|NPM_CONFIG_\S+|PHPRC|PHP_INI_SCAN_DIR",
+    re.IGNORECASE,
+)
+
+
 def _build_env() -> dict[str, str]:
-    """The environment of every command: this one, without colours."""
-    return {**os.environ, "TERM": "dumb", "NO_COLOR": "1"}
+    """
+    The environment of every command, without colours. ``HOME`` and ``TMPDIR`` are missing:
+    each generation has its own. Only the downloads are shared, without which it takes twice as long.
+    """
+    cache = Path.home() / ".cache" / "laravel-installer"
+    return {
+        "COMPOSER_CACHE_DIR": str(cache / "composer"),
+        "npm_config_cache": str(cache / "npm"),
+        **{name: value for name, value in os.environ.items() if _PASSED_VARIABLE_RE.fullmatch(name)},
+        "TERM": "dumb",
+        "NO_COLOR": "1",
+    }
 
 
 # When the current generation has to be done (``time.monotonic()``); ``asyncio.to_thread``
@@ -1194,14 +1214,16 @@ def _build_inertia_project_zip_sync(
        and ``public/build/`` (Vite handles assets at runtime).
     """
     app_name = slugify_app_name(context["app_name"])
-    env = _build_env()
-
     package_ref = _starter_kit_ref(
         context["starter_kit"], context["auth_provider"], context["teams"]
     )
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         project_dir = Path(tmp_dir) / app_name
+        # Not a name that a project can have.
+        home = Path(tmp_dir) / ".home"
+        home.mkdir()
+        env = {**_build_env(), "HOME": str(home), "TMPDIR": str(home)}
 
         # ── 1. Create project (skip scripts so we control the full flow) ─────
         _run(

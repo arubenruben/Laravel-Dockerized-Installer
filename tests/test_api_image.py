@@ -47,3 +47,25 @@ def test_only_named_files_reach_the_build():
     assert rules[0] == "*"
     assert {rule[1:] for rule in rules if rule.startswith("!")} == {"pyproject.toml", "uv.lock", "api"}
     assert "api/.env*" in rules
+
+
+def test_the_api_cannot_change_its_own_code():
+    """A generation runs the code of its packages as the API's user."""
+    api = DOCKERFILE.split("\nFROM api AS space\n")[0]
+    steps, _, after = api.partition("\nUSER user\n")
+
+    assert "COPY api/ api/" in steps and "uv sync" in steps
+    assert "--chown" not in DOCKERFILE and "RUN" not in after and "COPY" not in after
+    assert "USER" not in DOCKERFILE.split("\nFROM api AS space\n")[1]
+
+
+def test_nothing_that_was_downloaded_is_piped_into_an_interpreter():
+    assert not re.search(r"curl[^&]*\|", DOCKERFILE)
+
+
+def test_the_container_of_the_api_has_no_privileges():
+    service = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]["api"]
+
+    assert service["cap_drop"] == ["ALL"] and "cap_add" not in service
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert service["mem_limit"] and service["healthcheck"]

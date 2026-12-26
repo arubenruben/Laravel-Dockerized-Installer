@@ -158,6 +158,16 @@ docker build --target api -t laravel-installer .
 docker run --rm -p 8000:8000 laravel-installer
 ```
 
+### What a generation can reach
+
+Generating a project runs the code of its Composer and npm packages on the server. To limit what a malicious one could do:
+
+- The commands only get a short list of environment variables: `PATH`, the locale, the proxy and certificate settings, and those of Composer (`COMPOSER_*`), npm (`npm_config_*`) and PHP. Any other secret of the server stays out of their environment.
+- Every generation has its own empty `HOME` and temporary folder, so they don't use the settings in yours: set a private registry or a login with those variables. Only the downloads are kept, in `~/.cache/laravel-installer`.
+- In the image, the API runs as a user that can't change the API's own files. `docker-compose.yml` also takes away every privilege and limits the memory (`MEM_LIMIT`, `3g` by default).
+
+They still run as the same user as the API, next to the other generations, and can use the network. Don't keep secrets on that server that it doesn't need.
+
 ### Limits
 
 Generating a project (`/v2/new-inertia`) runs Composer and npm on the server for a minute or more, so it is limited. Set these variables to change the limits:
